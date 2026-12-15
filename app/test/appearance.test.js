@@ -157,6 +157,26 @@ test('app relay authenticates both settings operations and boot, preserves host 
   assert.equal(broker.seen.filter(row => row.path === '/v1/plugins').length, 1)
 })
 
+test('appearance boot reads host preferences while the theme catalog is still pending', async (t) => {
+  const appearanceRead = Promise.withResolvers()
+  const broker = await fakeBroker({
+    'GET /v1/plugins': async (_, res) => {
+      await appearanceRead.promise
+      res.end('{"plugins":[]}')
+    },
+    'GET /v1/settings/appearance': (_, res) => {
+      appearanceRead.resolve()
+      res.end(JSON.stringify(values()))
+    },
+  })
+  const app = await appAgainst(broker)
+  t.after(closing(app, broker))
+  const response = await fetch(app.url + '/appearance-state.js', { signal: AbortSignal.timeout(2000) })
+  const script = await response.text()
+  assert.match(script, /"available":true/)
+  assert.match(script, /"size":125/)
+})
+
 
 test('the registry handoff covers every manifest option and the UI limits', async () => {
   const registry = JSON.parse(await readFile(new URL('../docs/appearance-settings.registry.json', import.meta.url)))

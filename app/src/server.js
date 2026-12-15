@@ -171,7 +171,7 @@ export function createApp({
       if (pathname === '/appearance-state.js' && ['GET', 'HEAD'].includes(req.method)) {
         res.setHeader('cache-control', 'no-store')
         const identities = `globalThis.LOAM_INSTALLATION=${JSON.stringify(installation).replaceAll('<', '\\u003c')};\nglobalThis.LOAM_AVATAR_VARIANTS=${JSON.stringify(config.avatarVariants ?? {}).replaceAll('<', '\\u003c')};\n`
-        return send(res, 200, 'text/javascript; charset=utf-8', req.method === 'HEAD' ? '' : identities + await appearanceBoot(broker, (await installedThemes()).themes))
+        return send(res, 200, 'text/javascript; charset=utf-8', req.method === 'HEAD' ? '' : identities + await appearanceBoot(broker, installedThemes().then(catalog => catalog.themes)))
       }
 
       if (pathname === '/shipped-plugins.json' && ['GET', 'HEAD'].includes(req.method)) {

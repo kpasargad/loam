@@ -45,15 +45,17 @@ async function faceSlotsBoot(broker) {
 export async function appearanceBoot(broker, themes = [{ id: 'latte', name: 'Latte' }, { id: 'plain', name: 'Plain' }]) {
   const sendKey = composerBoot(broker)
   const faceSlots = faceSlotsBoot(broker)
-  let data
+  let value = null, available = false
   try {
     const out = await broker.json('GET', '/v1/settings/appearance', undefined, { signal: AbortSignal.timeout(3000) })
-    if (out.status !== 200) throw new Error('Appearance settings are not available on the host yet.')
-    data = { values: appearanceValues(JSON.parse(out.body), themes), available: true, themes }
-  } catch {
-    data = { values: appearanceValues(null, themes), available: false, themes }
-  }
-  data.sendKey = await sendKey
+    if (out.status === 200) {
+      value = JSON.parse(out.body)
+      available = true
+    }
+  } catch { /* The app can retry unavailable preferences after boot. */ }
+  // Validating a look needs the theme list; reading preferences does not.
+  const catalog = await themes
+  const data = { values: appearanceValues(value, catalog), available, themes: catalog, sendKey: await sendKey }
   const slots = await faceSlots
   return `globalThis.LOAM_FACE_SLOTS = ${JSON.stringify(slots).replace(/</g, '\\u003c')};\nglobalThis.__loamAppearance = ${JSON.stringify(data).replace(/</g, '\\u003c')};\n`
 }

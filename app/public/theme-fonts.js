@@ -12,15 +12,11 @@
     if (typeof id !== 'string' || !/^[a-z][a-z0-9-]*$/.test(id) || core.has(id) || loaded.has(id)) return
     loaded.add(id)
     const href = `/theme-fonts/${id}.css`
-    if (document.readyState === 'loading') {
-      // Insert in the parser's path so saved themes have their font rules
-      // before first paint, under the same self-only stylesheet policy.
-      document.write(`<link rel="stylesheet" href="${href}">`)
-    } else {
-      const link = document.createElement('link')
-      link.rel = 'stylesheet'; link.href = href
-      link.onerror = () => { loaded.delete(id); link.remove() }
-      document.head.append(link)
-    }
+    // Colors and scale are already set before paint. The optional display
+    // face can arrive after the fallback font has been drawn.
+    const link = document.createElement('link')
+    link.rel = 'stylesheet'; link.href = href
+    link.onerror = () => { loaded.delete(id); link.remove() }
+    document.head.append(link)
   }
 })()
