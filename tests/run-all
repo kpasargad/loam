@@ -122,21 +122,27 @@ def fixture_config(scratch: Path) -> str:
     table.update(json.loads(json.dumps({k: v for k, v in MACHINE.items()
                                         if k != "paths"})))
     paths = dict(MACHINE["paths"])
-    # On a clean checkout (CI or a contributor's laptop without live provider CLIs
-    # or logins), supply synthetic claude/codex stubs and a synthetic login inside
-    # this test's scratch home so tests that assume a ready default provider stay
-    # self-contained; tests that exercise empty-host routing (test_provider_defaults)
-    # override HOME/LOAM_CONFIG with their own scratch home.
-    if not (loam_config.CLAUDE_BIN.is_file()
-            and loam_config.CODEX_BIN.is_file()
-            and (loam_config.CLAUDE_HOME / ".credentials.json").is_file()):
+    # Isolate paths.home to a scratch home with a synthetic Claude login unless a
+    # caller (like test_session_processes.py) supplied its own home in MACHINE.
+    # Symlink installed CLIs into fake_bin (instead of setting [bin]) so tests
+    # keep seeing real CLIs without ever reading live ~/.claude/.credentials.json.
+    if paths["home"] == str(loam_config.HOME):
         fake_home = scratch / "home"
         fake_bin = fake_home / ".local" / "bin"
         fake_bin.mkdir(parents=True, exist_ok=True)
-        for cli in ("claude", "codex"):
-            stub = fake_bin / cli
-            stub.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
-            stub.chmod(0o755)
+        for key, src, stub_needed in (
+            ("claude", loam_config.CLAUDE_BIN, True),
+            ("codex", loam_config.CODEX_BIN, True),
+            ("agy", loam_config.AGY_BIN, False),
+            ("opencode", loam_config.OPENCODE_BIN, False),
+            ("uv", loam_config.UV_BIN, False),
+        ):
+            dst = fake_bin / key
+            if src and src.is_file():
+                dst.symlink_to(src)
+            elif stub_needed:
+                dst.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+                dst.chmod(0o755)
         fake_claude = fake_home / ".claude"
         fake_claude.mkdir(parents=True, exist_ok=True)
         (fake_claude / ".credentials.json").write_text(
