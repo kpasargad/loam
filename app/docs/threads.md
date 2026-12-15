@@ -179,6 +179,9 @@ See the [composer overlap regression](evidence/thread-composer-stack/README.md).
 
 ## Availability and preview
 
+On a bare `/` navigation, `chat-list-boot.js` starts the first Chats GET while
+the main module graph is loading. The app takes that response once and uses
+its usual response handling; a failed connection falls back to the usual GET.
 The browser probes `GET /api/threads?archived=1` on opening Chats, then every
 15 seconds while Chats is visible and its live list stream is unavailable. An unavailable runtime, including a 405 from one that
 has not restarted with thread support yet, keeps the existing session list.
