@@ -254,6 +254,8 @@ const BOOTSTRAP_JS = `(() => {
     }
   }
 
+  let hasRendered = false;
+  let currentRenderId = '';
   let lastSizeKey = '';
   let measureQueued = false;
   let measureTimer = null;
@@ -263,6 +265,7 @@ const BOOTSTRAP_JS = `(() => {
   function measureNow() {
     measureQueued = false;
     if (measureTimer) { clearTimeout(measureTimer); measureTimer = null; }
+    if (!hasRendered) return;
     const viewportW = document.documentElement.clientWidth || window.innerWidth || 0;
     if (document.documentElement.dataset.expanded === '1' && viewportW > 0) {
       for (const wrap of stage.querySelectorAll('.loam-svg-wrap')) {
@@ -303,10 +306,10 @@ const BOOTSTRAP_JS = `(() => {
     }
     const tall = height >= (viewportW > 0 && viewportW <= 500 ? 340 : 420);
     const canExpand = overflowX || shrunkSvg || tall;
-    const sizeKey = height + '|' + (canExpand ? 1 : 0) + '|' + naturalWidth;
+    const sizeKey = currentRenderId + '|' + height + '|' + (canExpand ? 1 : 0) + '|' + naturalWidth;
     if (sizeKey !== lastSizeKey) {
       lastSizeKey = sizeKey;
-      send({ type: 'size', height, canExpand, naturalWidth });
+      send({ type: 'size', height, canExpand, naturalWidth, ...(currentRenderId ? { renderId: currentRenderId } : {}) });
     }
   }
   function scheduleMeasure() {
@@ -342,7 +345,7 @@ const BOOTSTRAP_JS = `(() => {
     document.fonts?.ready?.then(scheduleMeasure);
   }
 
-  function renderHtml(rawHtml) {
+  function renderHtml(rawHtml, renderId = '') {
     hideTip();
     const doc = new DOMParser().parseFromString(String(rawHtml || ''), 'text/html');
     const collectedCss = [];
@@ -357,6 +360,8 @@ const BOOTSTRAP_JS = `(() => {
     }
     stage.replaceChildren(frag);
     enhanceStage();
+    hasRendered = true;
+    currentRenderId = typeof renderId === 'string' ? renderId : '';
     lastSizeKey = '';
     measureNow();
     setTimeout(scheduleMeasure, 60);
@@ -439,7 +444,7 @@ const BOOTSTRAP_JS = `(() => {
     else if (data.type === 'render') {
       document.documentElement.dataset.expanded = data.expanded ? '1' : '0';
       if (data.tokens || data.mode || typeof data.fontsCss === 'string') applyTheme(data);
-      renderHtml(data.html);
+      renderHtml(data.html, typeof data.renderId === 'string' ? data.renderId : '');
     }
   });
   send({ type: 'ready' });

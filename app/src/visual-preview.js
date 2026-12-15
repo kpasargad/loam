@@ -33,7 +33,7 @@ const DESKTOP_PAD_X = 20
 const DESKTOP_PAD_Y = 16
 const MAX_CAPTURE_HEIGHT = 6100
 const DEVICE_SCALE = 2
-const DEFAULT_TIMEOUT_MS = 35000
+const DEFAULT_TIMEOUT_MS = 60000
 // Linux sockaddr_un.sun_path is 108 bytes (107 chars + NUL); full Chromium
 // appends `/org.chromium.Chromium.XXXXXX/SingletonSocket` (45 bytes) to TMPDIR.
 const MAX_CHROMIUM_TMPDIR = 60
@@ -300,6 +300,8 @@ function buildHostHtml({ look, mode, options, width, isPhone }) {
       const snap = collectVisualTokens(host)
       const fontsCss = await loadThemeFontsCss(payload.look)
 
+      const renderId = 'r1'
+      let renderSent = false
       let lastSize = null
       let settleTimer = null
       let resolveSize
@@ -313,6 +315,8 @@ function buildHostHtml({ look, mode, options, width, isPhone }) {
           if (data.type === 'ready') {
             resolve()
           } else if (data.type === 'size') {
+            if (!renderSent) return
+            if (data.renderId !== undefined && data.renderId !== renderId) return
             const h = Math.max(1, Math.min(6000, Math.ceil(Number(data.height) || 1)))
             iframe.style.height = h + 'px'
             lastSize = {
@@ -322,7 +326,10 @@ function buildHostHtml({ look, mode, options, width, isPhone }) {
             }
             if (settleTimer) clearTimeout(settleTimer)
             // Wait past visual-frame.js's 60ms re-measure + font load settle.
-            settleTimer = setTimeout(() => resolveSize(lastSize), 150)
+            // If an older deployed visual-frame.html emitted an empty 1px pre-render
+            // ResizeObserver size right as render was posted, hold longer for the real size.
+            const settleDelay = (data.renderId === undefined && h <= 1) ? 800 : 150
+            settleTimer = setTimeout(() => resolveSize(lastSize), settleDelay)
           }
         })
       })
@@ -330,10 +337,12 @@ function buildHostHtml({ look, mode, options, width, isPhone }) {
       host.appendChild(iframe)
       await readyPromise
 
+      renderSent = true
       iframe.contentWindow.postMessage({
         loamVisual: true,
         id,
         type: 'render',
+        renderId,
         html: payload.html,
         tokens: snap.tokens,
         mode: payload.mode,
@@ -343,12 +352,15 @@ function buildHostHtml({ look, mode, options, width, isPhone }) {
 
       const size = await Promise.race([
         sizeSettled,
-        new Promise((resolve) => setTimeout(() => resolve(lastSize || { height: 48, canExpand: false, naturalWidth: 0 }), 5000)),
+        new Promise((resolve) => setTimeout(() => resolve(lastSize || { height: 48, canExpand: false, naturalWidth: 0 }), 15000)),
       ])
       if (document.fonts?.ready) {
         await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 1000))])
       }
-      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+      await Promise.race([
+        new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
+        new Promise((r) => setTimeout(r, 500)),
+      ])
       return {
         height: size.height,
         canExpand: size.canExpand,
@@ -503,8 +515,9 @@ async function captureWithChromium({ url, viewportW, mode, isPhone, executable, 
       } catch { /* try next */ }
     }
   }
-  let child, timer, next = 0, buffered = '', stderrTail = '', failed = false
+  let child, timer, next = 0, buffered = '', stderrTail = '', failed = false, phase = 'startup'
   const pending = new Map()
+  const eventWaiters = new Map()
   const decoder = new StringDecoder('utf8')
 
   const fail = (error) => {
@@ -512,6 +525,10 @@ async function captureWithChromium({ url, viewportW, mode, isPhone, executable, 
     failed = true
     for (const task of pending.values()) task.reject(error)
     pending.clear()
+    for (const set of eventWaiters.values()) {
+      for (const w of set) w.reject(error)
+    }
+    eventWaiters.clear()
   }
 
   const withStderr = (msg) => {
@@ -534,10 +551,16 @@ async function captureWithChromium({ url, viewportW, mode, isPhone, executable, 
       '--headless',
       '--no-sandbox',
       '--disable-gpu',
+      '--use-angle=swiftshader',
+      '--enable-unsafe-swiftshader',
       '--disable-dev-shm-usage',
       '--hide-scrollbars',
       '--mute-audio',
       '--disable-background-networking',
+      '--disable-background-timer-throttling',
+      '--disable-renderer-backgrounding',
+      '--disable-backgrounding-occluded-windows',
+      '--disable-ipc-flooding-protection',
       '--disable-component-update',
       '--disable-sync',
       '--disable-extensions',
@@ -574,8 +597,26 @@ async function captureWithChromium({ url, viewportW, mode, isPhone, executable, 
           pending.delete(msg.id)
           if (msg.error) task?.reject(new Error(`Visual preview CDP error: ${msg.error.message || 'unknown'}`))
           else task?.resolve(msg.result)
+        } else if (msg.method) {
+          const key = `${msg.sessionId || ''}:${msg.method}`
+          const set = eventWaiters.get(key)
+          if (set) {
+            eventWaiters.delete(key)
+            for (const w of set) w.resolve(msg.params || {})
+          }
         }
       }
+    })
+
+    const waitForEvent = (method, sessionId = '') => new Promise((resolve, reject) => {
+      if (failed) return reject(new Error('Visual preview browser is unavailable.'))
+      const key = `${sessionId}:${method}`
+      let set = eventWaiters.get(key)
+      if (!set) {
+        set = new Set()
+        eventWaiters.set(key, set)
+      }
+      set.add({ resolve, reject })
     })
 
     const command = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
@@ -588,13 +629,17 @@ async function captureWithChromium({ url, viewportW, mode, isPhone, executable, 
       )
     })
 
-    timer = setTimeout(() => fail(new Error('Visual preview timed out.')), timeoutMs)
+    timer = setTimeout(() => fail(new Error(`Visual preview timed out during ${phase}.`)), timeoutMs)
+    phase = 'browser-version'
     await command('Browser.getVersion')
+    phase = 'create-target'
     const { targetId } = await command('Target.createTarget', { url: 'about:blank' })
     const { sessionId } = await command('Target.attachToTarget', { targetId, flatten: true })
     const send = (method, params) => command(method, params, sessionId)
 
+    phase = 'setup'
     await send('Page.enable')
+    await send('Page.bringToFront')
     await send('Emulation.setDeviceMetricsOverride', {
       width: viewportW,
       height: 800,
@@ -608,9 +653,14 @@ async function captureWithChromium({ url, viewportW, mode, isPhone, executable, 
       ],
     })
 
+    phase = 'navigate'
+    const loadEvent = waitForEvent('Page.loadEventFired', sessionId)
     const nav = await send('Page.navigate', { url })
     if (nav.errorText) throw new Error(`Visual preview navigation failed: ${nav.errorText}`)
+    phase = 'load'
+    await loadEvent
 
+    phase = 'evaluate'
     const waited = await send('Runtime.evaluate', {
       expression: `(async () => {
         const deadline = Date.now() + ${Math.max(2000, timeoutMs - 3000)};
@@ -631,6 +681,7 @@ async function captureWithChromium({ url, viewportW, mode, isPhone, executable, 
       throw new Error('Visual preview did not report frame metrics.')
     }
 
+    phase = 'resize'
     const totalHeight = Math.max(40, Math.min(MAX_CAPTURE_HEIGHT, Math.ceil(metrics.height + metrics.padY * 2)))
     await send('Emulation.setDeviceMetricsOverride', {
       width: viewportW,
@@ -639,10 +690,11 @@ async function captureWithChromium({ url, viewportW, mode, isPhone, executable, 
       mobile: isPhone,
     })
     await send('Runtime.evaluate', {
-      expression: 'new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))',
+      expression: 'Promise.race([new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))), new Promise(r => setTimeout(r, 500))])',
       awaitPromise: true,
     })
 
+    phase = 'screenshot'
     const shot = await send('Page.captureScreenshot', { format: 'png' })
     const png = Buffer.from(shot.data || '', 'base64')
     if (png.length < 24 || png.readUInt32BE(0) !== 0x89504e47) {
