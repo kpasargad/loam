@@ -2777,6 +2777,7 @@ class ThreadEngine:
         turn_open = True
         rate_limit_info: dict | None = None
         provider_error: str | None = None
+        attachment_notices: list[str] = []
         api_retry_error: str | None = None
         synthetic_error: str | None = None
         synthetic_text: str | None = None
@@ -2996,6 +2997,8 @@ class ThreadEngine:
                     msg_text = event.get("message")
                     if isinstance(msg_text, str) and msg_text.strip():
                         provider_error = msg_text.strip()
+                elif kind == "broker.attachment_omitted" and isinstance(event.get("text"), str):
+                    attachment_notices.append(event["text"])
                 elif kind == "system" and event.get("subtype") == "api_retry":
                     err_cat = event.get("error")
                     if isinstance(err_cat, str) and err_cat.strip():
@@ -3281,6 +3284,8 @@ class ThreadEngine:
             # state the cause on the mark instead of "ended without a reply".
             self.mark(turn.thread_id, turn.persona,
                       failure["text"], **failure["extra"])
+        elif ended == "result" and attachment_notices:
+            self.mark(turn.thread_id, turn.persona, " ".join(attachment_notices))
         elif ended != "result" or not posted:
             # A turn that died, or finished saying nothing: a mark on the
             # turn in the app, never a line in the record (2026-11-19; a

@@ -24,6 +24,8 @@ Covers:
 from __future__ import annotations
 
 import asyncio
+import subprocess
+import base64
 import http.server
 import io
 import json
@@ -629,6 +631,34 @@ oc_pin = pins.OpenCode()
 check("loam_pins.OpenCode pin & version_of work cleanly",
       (oc_pin.name, oc_pin.pin, oc_pin.version_of(FAKE_OC)),
       ("opencode", "2.5.1", "2.5.1"))
+
+
+if shutil.which("ffmpeg"):
+    photo = TMP / "tall.jpg"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=blue:size=400x2500",
+         "-frames:v", "1", "-threads", "1", str(photo)], check=True,
+    )
+    incomplete = photo.read_bytes()[:-2]
+    photo.write_bytes(incomplete)
+    repaired = oc.inline_image({"name": photo.name, "path": str(photo), "type": "image/jpeg"})
+    output = base64.b64decode(repaired["uri"].split(",", 1)[1]) if repaired else b""
+    check("a tall JPEG missing its end marker becomes a complete viewing copy",
+          (output.startswith(b"\xff\xd8"), output.endswith(b"\xff\xd9"),
+           photo.read_bytes() == incomplete), (True, True, True))
+
+    png = TMP / "example.png"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:size=64x64",
+         "-frames:v", "1", "-threads", "1", str(png)], check=True,
+    )
+    image = oc.inline_image({"name": png.name, "path": str(png), "type": "image/png"})
+    check("PNG is sent as a fresh PNG with the original name",
+          (image["uri"].startswith("data:image/png;base64,"), image["name"]) if image else None,
+          (True, "example.png"))
+    png.write_bytes(b"an unreadable image")
+    check("an unreadable image is omitted",
+          oc.inline_image({"path": str(png), "type": "image/png"}), None)
 
 
 # -- 9. Wake adapter against mock V2 HTTP+SSE OpenCode server -----------------

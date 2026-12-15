@@ -1736,6 +1736,48 @@ def serve_argv(port: int) -> list[str]:
     return [OPENCODE, "serve", "--hostname", "127.0.0.1", "--port", str(port)]
 
 
+# Keep the encoded image bounded and repair JPEGs missing their end marker
+# before submitting to OpenCode. Loam already installs ffmpeg.
+_IMAGE_EDGE = 2000
+_IMAGE_RAW_LIMIT = 5 * 1024 * 1024 // 4 * 3
+_IMAGE_CODECS = {"image/jpeg": ("jpeg_pipe", "mjpeg"), "image/png": ("png_pipe", "png")}
+
+
+def inline_image(item: dict) -> dict | None:
+    path = Path(item["path"])
+    mime = item["type"]
+    try:
+        if mime in _IMAGE_CODECS:
+            demuxer, encoder = _IMAGE_CODECS[mime]
+            cmd = [
+                "ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe",
+                "-f", demuxer, "-max_pixels", "64000000", "-threads", "1", "-i", str(path),
+                "-map_metadata", "-1", "-filter_threads", "1",
+                "-vf", (f"scale=w='min(iw,{_IMAGE_EDGE})':h='min(ih,{_IMAGE_EDGE})'"
+                        ":force_original_aspect_ratio=decrease"),
+                "-frames:v", "1", "-threads", "1", "-f", "image2pipe",
+            ]
+            codecs = [(mime, encoder)] + ([("image/jpeg", "mjpeg")] if encoder == "png" else [])
+            for mime, encoder in codecs:
+                quality = ["-q:v", "3", "-pix_fmt", "yuvj444p"] if encoder == "mjpeg" else []
+                raw = subprocess.run(
+                    [*cmd, "-c:v", encoder, *quality, "pipe:1"], stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL, check=True, timeout=10,
+                ).stdout
+                if 0 < len(raw) <= _IMAGE_RAW_LIMIT:
+                    break
+        else:
+            with path.open("rb") as image:
+                raw = image.read(_IMAGE_RAW_LIMIT + 1)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if 0 < len(raw) <= _IMAGE_RAW_LIMIT:
+        encoded = base64.b64encode(raw).decode("ascii")
+        return {"name": item.get("name") or path.name,
+                "uri": f"data:{mime};base64,{encoded}"}
+    return None
+
+
 # -- persona instructions -----------------------------------------------------
 
 def instructions(workspace: Path, provider_line: str = PROVIDER_LINE) -> str:
