@@ -665,11 +665,16 @@ def declared(contrib: dict) -> dict:
 
 
 def door_owner(plugins: list[dict] | None = None) -> str | None:
-    """Return the first enabled plugin by ID that supplies web.door for /s/, or None."""
-    for p in sorted(active() if plugins is None else plugins, key=lambda p: p["id"]):
-        if p["contributes"].get("web.door"):
-            return p["id"]
-    return None
+    """Return the plugin that answers /s/: Sharing whenever it supplies web.door
+    (it mints the /s/<token> links), otherwise the first enabled holder by ID, or None.
+
+    Sorting alone handed every share link to any door holder whose ID sorts
+    before ``sharing`` (``foodprint``, say), so the links stopped opening."""
+    held = [p["id"] for p in sorted(active() if plugins is None else plugins, key=lambda p: p["id"])
+            if p["contributes"].get("web.door")]
+    if "sharing" in held:
+        return "sharing"
+    return held[0] if held else None
 
 
 def services_for(interface: str | None = None, *, plugins: list[dict] | None = None,
