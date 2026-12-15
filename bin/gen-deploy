@@ -412,6 +412,23 @@ def validate_sudoers(content: str) -> None:
             f"{res.stderr.strip() or res.stdout.strip()}")
 
 
+def ensure_home_traversable(dry: bool) -> bool:
+    """Caddy serves the vault, `files`, and every default agent site under
+    Loam's home, so the home directory itself must be traversable by others
+    (0755). Repairs existing installs whose home was left 0750/0700 by
+    `useradd --create-home`. Never touches anything below the home."""
+    home = dep.lc.HOME
+    if not home.is_dir():
+        return False
+    mode = os.stat(home).st_mode & 0o777
+    if mode & 0o001:
+        return False
+    print(f"  {'would chmod' if dry else 'chmodded'} {home} ({mode:04o} -> 0755)")
+    if not dry:
+        os.chmod(home, 0o755)
+    return True
+
+
 def ensure_static_roots(dry: bool) -> None:
     """A static host's directory must exist for Caddy to serve it. Owned by
     the owner of ai-labs, because the personas write there. Every intermediate
@@ -1015,6 +1032,7 @@ def generate(dry: bool) -> int:
     validate_caddyfile(files[dep.CADDYFILE])
     validate_sudoers(files[dep.SUDOERS])
     validate_authelia(files[dep.AUTHELIA_CONFIG])
+    ensure_home_traversable(dry)
     ensure_static_roots(dry)
     ensure_browser_output_dir(dry)
     ensure_login_data_dir(dry)

@@ -12,11 +12,15 @@ import importlib.machinery
 import importlib.util
 import io
 import json
+import os
 import shutil
+import stat
 import sys
 import tempfile
 from contextlib import redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 import loam_deploy as dep  # noqa: E402
@@ -190,7 +194,13 @@ try:
     loader.exec_module(site_mod)
     saved_ai_labs = dep.AI_LABS
     dep.AI_LABS = root / "ai-labs"
-    site_mod.regenerate = lambda: (True, "ok")
+    regen_calls: list[int] = []
+
+    def fake_regenerate() -> tuple[bool, str]:
+        regen_calls.append(1)
+        return True, "ok"
+
+    site_mod.regenerate = fake_regenerate
 
     def run_site(*argv: str) -> tuple[int, dict]:
         buf = io.StringIO()
@@ -204,58 +214,144 @@ try:
         return rc, json.loads(buf.getvalue())
 
     try:
-        rc, out = run_site("up", "metrics", "--by", "ada", "--port", "9580", "--expires", "2026-12-31")
-        check("site up creates port site with hidden=False by default",
-              rc == 0 and out["ok"] and out["port"] == 9580 and out["hidden"] is False, str(out))
-        rc, out = run_site("publish", "metrics", "--yes", "Sam, 2026-11-24: yes, open metrics")
-        check("site publish marks site public", rc == 0 and out["ok"])
+        with mock.patch.object(site_mod, "caddy_can_read", return_value=True):
+            rc, out = run_site("up", "metrics", "--by", "ada", "--port", "9580", "--expires", "2026-12-31")
+            check("site up creates port site with hidden=False by default",
+                  rc == 0 and out["ok"] and out["port"] == 9580 and out["hidden"] is False, str(out))
+            rc, out = run_site("publish", "metrics", "--yes", "Sam, 2026-11-24: yes, open metrics")
+            check("site publish marks site public", rc == 0 and out["ok"])
 
-        # Flip hidden=True without passing --port or --expires: must preserve port, public, expires
-        rc, out = run_site("up", "metrics", "--by", "ada", "--hidden")
-        rec = site_mod.read("metrics")
-        check("site up --hidden preserves port, public, expires without creating static root",
-              rc == 0 and out["ok"] and out["hidden"] is True and out["port"] == 9580
-              and out["root"] is None and out["access"] == "public"
-              and rec["port"] == 9580 and "root" not in rec
-              and rec["public"] == "Sam, 2026-11-24: yes, open metrics"
-              and rec["expires"] == dt.date(2026, 12, 31) and rec["hidden"] is True
-              and not (dep.AI_LABS / "ada" / "sites" / "metrics").exists(),
-              str(rec))
+            # Flip hidden=True without passing --port or --expires: must preserve port, public, expires
+            rc, out = run_site("up", "metrics", "--by", "ada", "--hidden")
+            rec = site_mod.read("metrics")
+            check("site up --hidden preserves port, public, expires without creating static root",
+                  rc == 0 and out["ok"] and out["hidden"] is True and out["port"] == 9580
+                  and out["root"] is None and out["access"] == "public"
+                  and rec["port"] == 9580 and "root" not in rec
+                  and rec["public"] == "Sam, 2026-11-24: yes, open metrics"
+                  and rec["expires"] == dt.date(2026, 12, 31) and rec["hidden"] is True
+                  and not (dep.AI_LABS / "ada" / "sites" / "metrics").exists(),
+                  str(rec))
 
-        # Re-up without --hidden/--no-hidden preserves hidden=True
-        rc, out = run_site("up", "metrics", "--by", "ada")
-        check("site up without hidden flag preserves existing hidden=True",
-              rc == 0 and out["hidden"] is True and site_mod.read("metrics").get("hidden") is True)
+            # Re-up without --hidden/--no-hidden preserves hidden=True
+            rc, out = run_site("up", "metrics", "--by", "ada")
+            check("site up without hidden flag preserves existing hidden=True",
+                  rc == 0 and out["hidden"] is True and site_mod.read("metrics").get("hidden") is True)
 
-        # site private and site publish preserve hidden=True
-        rc, out = run_site("private", "metrics")
-        check("site private preserves hidden=True",
-              rc == 0 and site_mod.read("metrics").get("hidden") is True
-              and "public" not in site_mod.read("metrics"))
-        rc, out = run_site("publish", "metrics", "--yes", "Sam, 2026-11-24: yes, open metrics")
-        check("site publish preserves hidden=True",
-              rc == 0 and site_mod.read("metrics").get("hidden") is True
-              and site_mod.read("metrics").get("public") == "Sam, 2026-11-24: yes, open metrics")
+            # site private and site publish preserve hidden=True
+            rc, out = run_site("private", "metrics")
+            check("site private preserves hidden=True",
+                  rc == 0 and site_mod.read("metrics").get("hidden") is True
+                  and "public" not in site_mod.read("metrics"))
+            rc, out = run_site("publish", "metrics", "--yes", "Sam, 2026-11-24: yes, open metrics")
+            check("site publish preserves hidden=True",
+                  rc == 0 and site_mod.read("metrics").get("hidden") is True
+                  and site_mod.read("metrics").get("public") == "Sam, 2026-11-24: yes, open metrics")
 
-        # site list reports hidden flag and public access
-        rc, out = run_site("up", "demo", "--by", "ada", "--root", str(www))
-        check("site up creates visible static site", rc == 0 and out["hidden"] is False)
-        rc, out = run_site("list")
-        by_url = {row["url"]: row for row in out["sites"]}
-        check("site list reports hidden and access for each site",
-              rc == 0 and by_url["https://metrics.example.test/"]["hidden"] is True
-              and by_url["https://metrics.example.test/"]["access"] == "public"
-              and by_url["https://demo.example.test/"]["hidden"] is False,
-              str(by_url))
+            # site list reports hidden flag and public access
+            rc, out = run_site("up", "demo", "--by", "ada", "--root", str(www))
+            check("site up creates visible static site", rc == 0 and out["hidden"] is False)
+            rc, out = run_site("list")
+            by_url = {row["url"]: row for row in out["sites"]}
+            check("site list reports hidden and access for each site",
+                  rc == 0 and by_url["https://metrics.example.test/"]["hidden"] is True
+                  and by_url["https://metrics.example.test/"]["access"] == "public"
+                  and by_url["https://demo.example.test/"]["hidden"] is False,
+                  str(by_url))
 
-        # Flip hidden back off with --no-hidden: preserves port, public, expires and omits hidden key
-        rc, out = run_site("up", "metrics", "--by", "ada", "--no-hidden")
-        rec = site_mod.read("metrics")
-        check("site up --no-hidden unhides while preserving port, public, expires",
-              rc == 0 and out["hidden"] is False and "hidden" not in rec
-              and rec["port"] == 9580 and rec["public"] == "Sam, 2026-11-24: yes, open metrics"
-              and rec["expires"] == dt.date(2026, 12, 31),
-              str(rec))
+            # Flip hidden back off with --no-hidden: preserves port, public, expires and omits hidden key
+            rc, out = run_site("up", "metrics", "--by", "ada", "--no-hidden")
+            rec = site_mod.read("metrics")
+            check("site up --no-hidden unhides while preserving port, public, expires",
+                  rc == 0 and out["hidden"] is False and "hidden" not in rec
+                  and rec["port"] == 9580 and rec["public"] == "Sam, 2026-11-24: yes, open metrics"
+                  and rec["expires"] == dt.date(2026, 12, 31),
+                  str(rec))
+
+        # -- unreadable --root refusal (real caddy_can_read) ------------------
+        clear()
+        regen_calls.clear()
+        rc, out = run_site("up", "blocked", "--by", "ada", "--root", "/root")
+        check("site up refuses /root at once in one plain sentence naming the folder",
+              rc == 1 and out["ok"] is False
+              and "/root" in out["error"] and "Caddy" in out["error"]
+              and "\n" not in out["error"]
+              and site_mod.read("blocked") is None and not regen_calls,
+              str(out))
+
+        rc, out = run_site("up", "blocked-sub", "--by", "ada", "--root", "/root/site")
+        check("site up refuses /root/site without crashing or writing a record",
+              rc == 1 and out["ok"] is False
+              and "/root/site" in out["error"] and "Caddy" in out["error"]
+              and site_mod.read("blocked-sub") is None and not regen_calls,
+              str(out))
+
+        private_dir = root / "private"
+        private_dir.mkdir(mode=0o700)
+        os.chmod(private_dir, 0o700)
+        rc, out = run_site("up", "priv", "--by", "ada", "--root", str(private_dir))
+        check("site up refuses a 0700 folder Caddy cannot read",
+              rc == 1 and out["ok"] is False and str(private_dir) in out["error"]
+              and site_mod.read("priv") is None and not regen_calls,
+              str(out))
+
+        nested = private_dir / "newsite"
+        rc, out = run_site("up", "priv-new", "--by", "ada", "--root", str(nested))
+        check("site up refuses a new folder under an unreadable parent without creating it",
+              rc == 1 and out["ok"] is False and str(nested) in out["error"]
+              and not nested.exists() and site_mod.read("priv-new") is None and not regen_calls,
+              str(out))
+
+        rc, out = run_site("up", "readable", "--by", "ada", "--root", "/usr/share")
+        check("site up accepts a folder Caddy can read",
+              rc == 0 and out["ok"] is True and out["root"] == "/usr/share" and len(regen_calls) == 1,
+              str(out))
+
+        # Verify _caddy_probe command shape, exit codes, and fallback behavior.
+        fake_pw = SimpleNamespace(pw_uid=999, pw_gid=989)
+        with mock.patch.object(site_mod.pwd, "getpwnam", return_value=fake_pw), \
+                mock.patch.object(site_mod.os, "geteuid", return_value=1000), \
+                mock.patch.object(site_mod.subprocess, "run") as run_mock:
+            run_mock.return_value = SimpleNamespace(returncode=0)
+            check("_caddy_probe returns True on exit 0 and invokes sudo -n -u caddy",
+                  site_mod._caddy_probe(Path("/srv/ok")) is True
+                  and run_mock.call_args.args[0][:5] == ["sudo", "-n", "-u", "caddy", "--"]
+                  and run_mock.call_args.kwargs.get("cwd") == "/")
+            run_mock.return_value = SimpleNamespace(returncode=site_mod._PROBE_DENIED)
+            check("_caddy_probe returns False on probe-denied exit code",
+                  site_mod._caddy_probe(Path("/root")) is False)
+            run_mock.return_value = SimpleNamespace(returncode=1)
+            check("_caddy_probe returns None when sudo itself fails",
+                  site_mod._caddy_probe(Path("/srv/ok")) is None)
+
+        with mock.patch.object(site_mod.pwd, "getpwnam", return_value=fake_pw), \
+                mock.patch.object(site_mod.os, "geteuid", return_value=0), \
+                mock.patch.object(site_mod.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as run_mock:
+            check("_caddy_probe uses runuser -u caddy when already root",
+                  site_mod._caddy_probe(Path("/srv/ok")) is True
+                  and run_mock.call_args.args[0][:4] == ["runuser", "-u", "caddy", "--"])
+
+        # Verify _others_can_read catches an unreadable index.html inside a readable dir.
+        fake_modes = {
+            Path("/"): stat.S_IFDIR | 0o755,
+            Path("/srv"): stat.S_IFDIR | 0o755,
+            Path("/srv/site"): stat.S_IFDIR | 0o755,
+            Path("/srv/site/index.html"): stat.S_IFREG | 0o600,
+        }
+
+        def fake_stat(p):
+            p = Path(p)
+            if p not in fake_modes:
+                raise FileNotFoundError(p)
+            return SimpleNamespace(st_mode=fake_modes[p])
+
+        with mock.patch.object(Path, "resolve", lambda self, strict=False: self), \
+                mock.patch.object(site_mod.os, "stat", side_effect=fake_stat):
+            check("_others_can_read refuses 0600 index.html inside 0755 root",
+                  site_mod._others_can_read(Path("/srv/site")) is False)
+            fake_modes[Path("/srv/site/index.html")] = stat.S_IFREG | 0o644
+            check("_others_can_read accepts 0644 index.html inside 0755 root",
+                  site_mod._others_can_read(Path("/srv/site")) is True)
     finally:
         dep.AI_LABS = saved_ai_labs
     clear()

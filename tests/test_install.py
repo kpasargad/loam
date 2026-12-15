@@ -187,7 +187,8 @@ def exercise_claim_edge(unclaimed: str, claimed: str) -> None:
          patch.multiple(gen, ensure_authelia_user=Mock(), ensure_authelia_binary=Mock(return_value=False),
                         ensure_redis_server=Mock(), ensure_login_data_dir=Mock(),
                         ensure_access_log_dir=Mock(), validate_caddyfile=Mock(),
-                        validate_sudoers=Mock(), validate_authelia=Mock(), ensure_static_roots=Mock(),
+                        validate_sudoers=Mock(), validate_authelia=Mock(),
+                        ensure_home_traversable=Mock(), ensure_static_roots=Mock(),
                         ensure_browser_output_dir=Mock(),
                         legacy_container_login_present=Mock(return_value=False),
                         start_login_services=Mock(),
@@ -787,6 +788,36 @@ def cases() -> int:
                   (True, unclaimed, True))
             check(f"the installer finale ({label}) has no backup recommendation",
                   not any(phrase in words.lower() for phrase in ("backup", "back up", "back them up")))
+
+    # -- step 4 (no data disk): home is 0755 even when useradd honors 0750/0700 HOME_MODE
+    for home_mode in (0o750, 0o700):
+        fake_home = TMP / f"home-{home_mode:04o}"
+        secret = fake_home / ".bashrc"
+
+        def fake_useradd(argv, _mode=home_mode, _home=fake_home, _secret=secret, **_kw):
+            if argv[:2] == ["useradd", "--create-home"]:
+                _home.mkdir(mode=_mode)
+                os.chmod(_home, _mode)
+                _secret.write_text("# skel\n", encoding="utf-8")
+                os.chmod(_secret, 0o600)
+            return Mock(returncode=0, stdout="", stderr="")
+
+        with (patch.object(inst.pwd, "getpwnam", side_effect=KeyError("loam")),
+              patch.object(inst, "run", side_effect=fake_useradd)):
+            inst._ensure_user_home({"user": "loam", "home": str(fake_home), "data_dir": None}, {})
+        check(f"no-data-disk install opens {home_mode:04o} home to 0755",
+              oct(os.stat(fake_home).st_mode & 0o777), "0o755")
+        check(f"no-data-disk install leaves files inside {home_mode:04o} home untouched",
+              oct(os.stat(secret).st_mode & 0o777), "0o600")
+
+    existing_home = TMP / "home-existing"
+    existing_home.mkdir()
+    os.chmod(existing_home, 0o750)
+    with (patch.object(inst.pwd, "getpwnam", return_value=Mock(pw_uid=1001, pw_gid=1001)),
+          patch.object(inst, "run") as run_mock):
+        inst._ensure_user_home({"user": "loam", "home": str(existing_home), "data_dir": None}, {})
+    check("no-data-disk install opens pre-existing 0750 home to 0755",
+          (oct(os.stat(existing_home).st_mode & 0o777), run_mock.call_count), ("0o755", 0))
 
     print(f"\n{'OK' if not FAILURES else f'{FAILURES} FAILED'}")
     return 1 if FAILURES else 0

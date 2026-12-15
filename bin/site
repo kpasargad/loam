@@ -40,7 +40,9 @@ import argparse
 import datetime as dt
 import json
 import os
+import pwd
 import re
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -50,6 +52,8 @@ import loam_config as lc  # noqa: E402
 import loam_deploy as dep  # noqa: E402
 
 GEN_DEPLOY = dep.AGENTS / "bin" / "gen-deploy"
+CADDY_USER = "caddy"
+_PROBE_DENIED = 42
 DURATION_RE = re.compile(r"^(\d+)([dh])$")
 PLACEHOLDER = """<!doctype html>
 <meta charset="utf-8">
@@ -153,6 +157,92 @@ def expiry(args) -> dt.date | None:
     return None
 
 
+def _deepest_existing(path: Path) -> Path:
+    cur = path
+    while cur != cur.parent:
+        try:
+            os.stat(cur)
+            return cur
+        except (FileNotFoundError, PermissionError):
+            cur = cur.parent
+    return cur
+
+
+def _caddy_probe(path: Path, *, traverse_only: bool = False) -> bool | None:
+    """Ask the kernel as CADDY_USER whether Caddy can read/traverse `path`.
+    Returns True/False, or None if the probe cannot run as caddy."""
+    try:
+        pwd.getpwnam(CADDY_USER)
+    except KeyError:
+        return None
+    if traverse_only:
+        script = 'test -d "$1" && test -x "$1" || exit 42'
+    else:
+        script = (
+            'test -d "$1" && test -r "$1" && test -x "$1" '
+            '&& { [ ! -e "$1/index.html" ] || test -r "$1/index.html"; } '
+            '|| exit 42'
+        )
+    if os.geteuid() == 0:
+        argv = ["runuser", "-u", CADDY_USER, "--", "sh", "-c", script, "site-check", str(path)]
+    else:
+        argv = ["sudo", "-n", "-u", CADDY_USER, "--", "sh", "-c", script, "site-check", str(path)]
+    try:
+        res = subprocess.run(argv, capture_output=True, text=True, check=False, cwd="/")
+    except OSError:
+        return None
+    if res.returncode == 0:
+        return True
+    if res.returncode == _PROBE_DENIED:
+        return False
+    return None
+
+
+def _others_can_read(path: Path, *, traverse_only: bool = False) -> bool:
+    """POSIX other-bits fallback when switching to CADDY_USER is unavailable."""
+    try:
+        resolved = path.resolve(strict=True)
+    except OSError:
+        return False
+    for anc in reversed(resolved.parents):
+        try:
+            st = os.stat(anc)
+        except OSError:
+            return False
+        if not stat.S_ISDIR(st.st_mode) or not (st.st_mode & 0o001):
+            return False
+    try:
+        st = os.stat(resolved)
+    except OSError:
+        return False
+    need = 0o001 if traverse_only else 0o005
+    if not stat.S_ISDIR(st.st_mode) or (st.st_mode & need) != need:
+        return False
+    if not traverse_only:
+        index = resolved / "index.html"
+        try:
+            ist = os.stat(index)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return False
+        else:
+            if not (ist.st_mode & 0o004):
+                return False
+    return True
+
+
+def caddy_can_read(path: Path, *, traverse_only: bool = False) -> bool:
+    probed = _caddy_probe(path, traverse_only=traverse_only)
+    if probed is not None:
+        return probed
+    return _others_can_read(path, traverse_only=traverse_only)
+
+
+def _unreadable_error(root: Path) -> dict:
+    return {"ok": False, "error": f"Caddy cannot read {root}; use a folder Caddy can read."}
+
+
 def cmd_up(args) -> int:
     name = args.name
     if not dep.NAME_RE.match(name):
@@ -182,11 +272,24 @@ def cmd_up(args) -> int:
             else dep.AI_LABS / args.by / "sites" / name)
         if not root.is_absolute():
             return say({"ok": False, "error": f"--root {root} must be absolute"})
-        if not root.exists():
+        try:
+            os.stat(root)
+            root_exists = True
+        except FileNotFoundError:
+            root_exists = False
+        except PermissionError:
+            if not caddy_can_read(root):
+                return say(_unreadable_error(root))
+            root_exists = True
+        if not root_exists:
+            if not caddy_can_read(_deepest_existing(root), traverse_only=True):
+                return say(_unreadable_error(root))
             root.mkdir(parents=True)
             (root / "index.html").write_text(PLACEHOLDER.format(
                 name=name, domain=dep.domain(), root=root), encoding="utf-8")
             made = str(root)
+        if not caddy_can_read(root):
+            return say(_unreadable_error(root))
         rec["root"] = str(root)
     rec["expires"] = expires if (args.expires or args.for_) else (before or {}).get("expires")
     # `public` survives a re-up only as it was: `up` never adds it.

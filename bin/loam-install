@@ -816,7 +816,6 @@ def _prepare_data_disk_user(cfg: dict, ans: dict) -> None:
                     else:
                         shutil.copy2(item, dest)
         run(["chown", "-R", f"{uid}:{gid}", str(data_home)])
-        os.chmod(data_home, 0o755)
 
     home.mkdir(parents=True, mode=0o755, exist_ok=True)
     os.chown(home, uid, gid)
@@ -852,8 +851,11 @@ def _prepare_data_disk_user(cfg: dict, ans: dict) -> None:
     dd.write_marker(data_dir, uid=uid, gid=gid, user=user)
 
 
-def step_user(a, ans: dict) -> None:
-    cfg = config_values()
+def _ensure_user_home(cfg: dict, ans: dict) -> None:
+    """Create the Loam user and ensure its home directory is 0755 so Caddy can
+    traverse it for the vault, `files`, and every default agent site.
+    `useradd --create-home` follows `/etc/login.defs` HOME_MODE (0750 on Ubuntu
+    24.04, 0700 on Debian 13)."""
     user, home = cfg["user"], cfg["home"]
     if cfg.get("data_dir"):
         _prepare_data_disk_user(cfg, ans)
@@ -862,6 +864,13 @@ def step_user(a, ans: dict) -> None:
             pwd.getpwnam(user)
         except KeyError:
             run(["useradd", "--create-home", "--home-dir", home, "--shell", "/bin/bash", user])
+    os.chmod(home, 0o755)
+
+
+def step_user(a, ans: dict) -> None:
+    cfg = config_values()
+    user, home = cfg["user"], cfg["home"]
+    _ensure_user_home(cfg, ans)
     run(["usermod", "-aG", "sudo", user])
     sudoers = Path("/etc/sudoers.d/loam")
     text = (f"# Loam's agents get the whole machine (first release, decision 1).\n"
