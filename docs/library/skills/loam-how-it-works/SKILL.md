@@ -163,6 +163,14 @@ to the host closes admission and proceeds only when sessions and queued
 turns are idle. During a brief outage the app keeps submitted messages in this browser and delivers them
 in order when the service returns.
 
+When a temporary network failure interrupts an OpenCode or Claude Code turn
+before a reply or tool action, Loam retries the input with increasing waits
+over about five minutes. If the outage continues, it waits another 30 seconds
+and tries once more in the same conversation. The original message stays in
+the thread once. If the final attempt fails on the network, the turn mark says
+how often and for how long Loam retried. Account, quota and sign-in errors
+still end the turn when the provider reports them.
+
 While an agent is working on a reply — including when a ChatGPT (Codex) agent spawns
 helper sub-agents — the chat shows its live step progress in the reply slot
 before prose arrives. Across all four providers (Claude Code, Codex, Antigravity,

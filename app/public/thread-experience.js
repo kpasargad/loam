@@ -369,6 +369,14 @@ export function failedTurnInfo(message, { agentName = (id) => id, engineOf = () 
       canSwitchModel: hasOtherProvider, retryable,
     }
   }
+  if (explicitKind === 'network_error') {
+    return {
+      kind: 'failed', agent, engine, provider, raw,
+      summary: `The network failed while ${agent} was replying.`,
+      note: 'Loam already retried this turn.',
+      action: null, canSwitchModel: false, retryable,
+    }
+  }
   if (OVERLOAD_ERROR_RE.test(raw)) {
     return {
       kind: 'failed', agent, engine, provider, raw,

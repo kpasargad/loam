@@ -1455,7 +1455,7 @@ def unwrap_data(payload):
     return payload
 
 
-def error_details(err) -> tuple[str, str]:
+def error_details(err, *, include_status: bool = False) -> tuple[str, str]:
     """Extract ``(error_type, error_message)`` from an OpenCode 2.x
     ``Session.StructuredError`` (or V1 error dict / string)."""
     if isinstance(err, str):
@@ -1470,7 +1470,11 @@ def error_details(err) -> tuple[str, str]:
     body = resp.get("body") if isinstance(resp, dict) else None
     if not msg and isinstance(body, str) and body.strip():
         msg = body.strip()[:300]
-    return (err_type, str(msg or err_type or "").strip())
+    message = str(msg or err_type or "").strip()
+    status = err.get("status")
+    if include_status and type(status) is int:
+        message = f"HTTP {status}: {message}" if message else f"HTTP {status}"
+    return err_type, message
 
 
 def model_ref(model: str | None, *, variant: str | None = None) -> dict | None:
@@ -2215,7 +2219,7 @@ class Translator:
                 if isinstance(step_cost, (int, float)) and not isinstance(step_cost, bool):
                     self._cost_total += float(step_cost)
             if kind == "session.step.failed" and is_root:
-                err_type, err_msg = error_details(data.get("error"))
+                err_type, err_msg = error_details(data.get("error"), include_status=True)
                 if "abort" in err_type.lower() or "interrupt" in err_type.lower():
                     self._aborted = True
                 elif err_msg:
@@ -2231,7 +2235,7 @@ class Translator:
 
         if kind == "session.execution.failed":
             if is_root:
-                err_type, err_msg = error_details(data.get("error"))
+                err_type, err_msg = error_details(data.get("error"), include_status=True)
                 if "abort" in err_type.lower() or "interrupt" in err_type.lower():
                     return self.finish(interrupted=True)
                 return self.finish(error=err_msg or "OpenCode turn failed")
@@ -2293,6 +2297,30 @@ _TERMINAL_RETRY_WORDS = (
     "go-access",
 )
 
+def is_account_error(message: str) -> bool:
+    flat = message.lower()
+    return any(re.search(rf"\b{word}\b", flat) if word.isdecimal() else word in flat
+               for word in _TERMINAL_RETRY_WORDS)
+
+
+_NETWORK_ERROR = re.compile(
+    r"\b(?:econnreset|econnrefused|econnaborted|enetunreach|ehostunreach|"
+    r"etimedout|enotfound|eai_again|epipe|fetch failed|failed to fetch|"
+    r"could not reach|cannot connect|could not connect|unable to connect|"
+    r"connection (?:error|reset|refused|closed|lost|aborted)|"
+    r"socket (?:closed|hang up|connection was closed)|remote end closed connection|"
+    r"connection_error|network[-_ ]error|network unreachable|"
+    r"dns (?:error|failure|lookup failed|resolution failed)|getaddrinfo|"
+    r"name or service not known|temporary failure in name resolution|"
+    r"timed out|timeout|502|503|504|bad gateway|service unavailable|"
+    r"temporarily unavailable|provider is overloaded|gateway timeout)\b",
+    re.IGNORECASE,
+)
+
+
+def is_network_error(message: str) -> bool:
+    return bool(_NETWORK_ERROR.search(message)) and not is_account_error(message)
+
 
 def is_terminal_retry(payload: dict | None) -> str | None:
     """When OpenCode schedules a retry (2.x ``session.retry.scheduled`` data
@@ -2308,17 +2336,17 @@ def is_terminal_retry(payload: dict | None) -> str | None:
         status = err.get("status")
         flat = f"{err_type} {msg}".lower()
         if err_type == "provider.go-access" or status in (401, 403):
-            return msg or "Provider quota or authentication error"
-        if any(w in flat for w in _TERMINAL_RETRY_WORDS):
+            return error_details(err, include_status=True)[1] or "Provider quota or authentication error"
+        if is_account_error(flat):
             return msg or "Provider quota or authentication error"
         if isinstance(attempt, int) and attempt >= 4:
-            return msg or f"OpenCode failed after {attempt} retries"
+            return error_details(err, include_status=True)[1] or f"OpenCode failed after {attempt} retries"
         return None
     if payload.get("type") != "retry":
         return None
     msg = str(payload.get("message") or "").strip()
     flat = msg.lower()
-    if any(w in flat for w in _TERMINAL_RETRY_WORDS):
+    if is_account_error(flat):
         return msg or "Provider quota or authentication error"
     if isinstance(attempt, int) and attempt >= 4:
         return msg or f"OpenCode failed after {attempt} retries"

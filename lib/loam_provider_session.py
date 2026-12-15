@@ -1252,6 +1252,9 @@ class Session:
             await self.emit({**obj, "type": "broker.local_command"})
             return
         kind = obj.get("type")
+        if (self.provider == cfg.DEFAULT_PROVIDER and kind == "system"
+                and obj.get("subtype") == "api_retry"):
+            obj.setdefault("retry_at", time.time())
         if kind == "system" and obj.get("subtype") == "init":
             model = obj.get("model")
             if isinstance(model, str) and model:
@@ -4055,6 +4058,12 @@ class OpenCodeSession(Session):
 
         if kind == "session.retry.scheduled" and data.get("sessionID") == self.thread_id:
             terminal = opencode.is_terminal_retry(data)
+            if self._turn_active and not self._oc.done:
+                _, message = opencode.error_details(data.get("error"), include_status=True)
+                if opencode.is_network_error(message):
+                    await self.emit({"type": "system", "subtype": "api_retry",
+                                     "session_id": self.id, "provider": "opencode",
+                                     "message": message, "retry_at": time.time()})
             if terminal and self._turn_active and not self._oc.done:
                 try:
                     await self._http("POST", f"/api/session/{self.thread_id}/interrupt", timeout=5.0)
