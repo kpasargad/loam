@@ -42,7 +42,22 @@ def kicks_enabled() -> bool:
         return said == "1"
     return not (os.environ.get("LOAM_WAITERS_DIR")
                 or os.environ.get("LOAM_ATTENTION_DIR")
-                or os.environ.get("LOAM_CONFIG"))
+                or _scratch_config())
+
+
+def _scratch_config() -> bool:
+    """A LOAM_CONFIG naming another file than the install's own. The install's
+    own path in it is no scratch install: an install's user manager may carry
+    `LOAM_CONFIG=/etc/loam/loam.toml` for every unit it starts, and treating
+    that as a scratch one left every plugin's `loam tell` waiting for the
+    five-minute sweep (found 2026-12-13)."""
+    named = os.environ.get("LOAM_CONFIG")
+    if not named:
+        return False
+    try:
+        return Path(named).resolve() != lc.INSTALL_CONFIG_FILE.resolve()
+    except (OSError, RuntimeError):
+        return True
 
 
 def kick(agent: str) -> str:

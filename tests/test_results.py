@@ -262,6 +262,11 @@ try:
                     with patch.dict(os.environ, {var: str(TMP / "x")}, clear=False):
                         check(f"outside tests, {var} disables kicks by default",
                               lr.kicks_enabled() is False)
+                # An install's user manager carries LOAM_CONFIG naming the
+                # install's own file into every unit (2026-12-13): not scratch.
+                with patch.dict(os.environ, {"LOAM_CONFIG": str(lr.lc.INSTALL_CONFIG_FILE)}, clear=False):
+                    check("outside tests, LOAM_CONFIG naming the install's own file keeps kicks on",
+                          lr.kicks_enabled() is True)
         finally:
             for k, v in saved_vars.items():
                 if v is not None:
