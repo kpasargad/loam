@@ -76,9 +76,13 @@ records = {
 sessions = {"ses_parent_1": {"id": "ses_parent_1", "location": {"directory": "/nonexistent/old-worktree"}}}
 session_models = {}
 child_proc = None
+save_lock = threading.Lock()
 
 def save():
-    log_path.write_text(json.dumps(records, indent=2), encoding="utf-8")
+    with save_lock:
+        temp = log_path.with_suffix(".new")
+        temp.write_text(json.dumps(records, indent=2), encoding="utf-8")
+        temp.replace(log_path)
 
 def push(ev):
     events_q.put(ev)
