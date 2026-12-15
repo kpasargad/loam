@@ -427,13 +427,46 @@ def verify_pr_commits_and_compose_message(
     return True, "ok", "", commit_title, commit_msg, trailers
 
 
+def _strip_verified_identity_trailers(commit_message: str, exempt_trailers: list[str] | tuple[str, ...] = ()) -> str:
+    """Return `commit_message` without exact verified `Signed-off-by:` or
+    `Contributor-agreement:` lines in its final non-empty paragraph (after a blank line)."""
+    if not commit_message or not exempt_trailers:
+        return commit_message
+    exempt = {
+        t for raw in exempt_trailers
+        if (t := str(raw or "").strip()) and "\n" not in t and "\r" not in t
+        and (pr_terms.DCO_PARSE_RE.match(t) or pr_terms.CLA_PARSE_RE.match(t))
+    }
+    if not exempt:
+        return commit_message
+    lines = commit_message.splitlines()
+    end = len(lines)
+    while end > 0 and not lines[end - 1].strip():
+        end -= 1
+    if end == 0:
+        return commit_message
+    start = end
+    while start > 0 and lines[start - 1].strip():
+        start -= 1
+    if start == 0 or not any(ln.strip() for ln in lines[:start]):
+        return commit_message
+    changed = False
+    for i in range(start, end):
+        if lines[i] in exempt:
+            lines[i] = ""
+            changed = True
+    return "\n".join(lines) if changed else commit_message
+
+
 def _scan_text_against_deny(*, commit_title: str, commit_message: str, paths: list[str],
-                            added_lines: list[tuple[str, str]], canonical: Path) -> list[str]:
+                            added_lines: list[tuple[str, str]], canonical: Path,
+                            exempt_trailers: list[str] | tuple[str, ...] = ()) -> list[str]:
     _, _, _, wt = _rt()
     big, allows, problems = wt.deny_rules(canonical)
     hits = list(problems)
     if big is None: return hits
-    if big.search(f"{commit_title}\n{commit_message}"): hits.append("commit_message_denied")
+    scanned_message = _strip_verified_identity_trailers(commit_message, exempt_trailers)
+    if big.search(f"{commit_title}\n{scanned_message}"): hits.append("commit_message_denied")
     if any(big.search(p) for p in paths): hits.append("path_denied")
     if any(big.search(ln) and not any(ap == p and rx.search(ln) for ap, rx in allows) for p, ln in added_lines):
         hits.append("added_line_denied")
@@ -947,7 +980,7 @@ def carry_over_pr(
                 if not ok_chk: return _fail(chk_code, chk_msg)
                 cla_show = _inert_git(canonical, "show", f"refs/heads/{MAIN}:CLA.md", check=False)
                 cla_meta = pr_terms.parse_cla_metadata(cla_show.stdout if cla_show.returncode == 0 else "")
-                ok_t, t_code, t_msg, commit_title, commit_msg, _ = verify_pr_commits_and_compose_message(
+                ok_t, t_code, t_msg, commit_title, commit_msg, trailers = verify_pr_commits_and_compose_message(
                     pr_number=pr_number, pr_title=live_title, opener_login=opener_login,
                     pr_author_association=str(pr.get("author_association") or ""), base_repo=slug,
                     head_repo=str((((pr.get("head") or {}).get("repo")) or {}).get("full_name") or ""), commits_api=commits_api,
@@ -956,7 +989,8 @@ def carry_over_pr(
                 if not ok_t: return _fail(t_code, t_msg)
                 pre_added = [(p, ln) for p, meta in manifest["added_or_mod"].items() for ln in (meta.get("added_lines") or [])]
                 if _scan_text_against_deny(commit_title=commit_title, commit_message=commit_msg,
-                                           paths=sorted(manifest["all_paths"]), added_lines=pre_added, canonical=canonical):
+                                           paths=sorted(manifest["all_paths"]), added_lines=pre_added,
+                                           canonical=canonical, exempt_trailers=trailers):
                     return _fail("push_deny", f"PR #{pr_number} refused by push deny list.")
                 st_l, lpr = _gh_dict(f"repos/{slug}/pulls/{pr_number}")
                 if lpr is None: return _fail("github_read_failed", f"Could not recheck PR #{pr_number} before merge (HTTP {st_l}).")

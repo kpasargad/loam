@@ -1041,7 +1041,9 @@ def test_kill_at_every_critical_line() -> None:
 def test_parser_deny_checks_and_contributor_text_isolation() -> None:
     # Push deny catches ++ secret added line & honors allow.
     with AcceptLab("deny_plus_plus") as lab:
-        lab.g(lab.canon, "config", "loam.pushDeny", "SUPER_SECRET_42")
+        deny_file = lab.dir / "push-deny"
+        deny_file.write_text("SUPER_SECRET_42\n", encoding="utf-8")
+        lab.g(lab.canon, "config", "loam.pushDeny", str(deny_file))
         lab.fork_from()
         lab.fork_commit({"docs/a.txt": "+SUPER_SECRET_42\n"})
         lab.open_pr()
@@ -1050,6 +1052,102 @@ def test_parser_deny_checks_and_contributor_text_isolation() -> None:
               rc != 0 and (res or {}).get("code") == "push_deny"
               and len(lab.state().get("merges") or []) == 0,
               (rc, res))
+
+    # Contributor's own verified DCO/CLA trailers are exempt from the accept deny scan,
+    # while the same name anywhere else (title, body text, added line, path, other trailer) stays push_deny.
+    denied_author = ("Guardname Contrib", "99911+guard-contrib@users.noreply.github.com")
+    denied_dco = f"Signed-off-by: {denied_author[0]} <{denied_author[1]}>"
+    denied_cla = f"Contributor-agreement: CLA-1.0 {denied_author[0]} <{denied_author[1]}>"
+
+    with AcceptLab("deny_own_trailers_ok") as lab:
+        deny_file = lab.dir / "push-deny"
+        deny_file.write_text("# guarded contributor name\n\\bGuardname\\b\n\\bContrib\\b\n", encoding="utf-8")
+        lab.g(lab.canon, "config", "loam.pushDeny", str(deny_file))
+        lab.fork_from(author=denied_author)
+        lab.fork_commit({"docs/guide.txt": "clean contribution\n"})
+        lab.open_pr(title="Add clean guide note", opener="guard-contrib")
+        rc, res, _, _ = lab.accept()
+        landed_msg = lab.g(lab.canon, "log", "-1", "--format=%B", "main") if rc == 0 else ""
+        check("p09: contributor whose name is on push deny list is accepted via verified DCO+CLA trailers",
+              rc == 0 and (res or {}).get("state") == "landed"
+              and len(lab.state().get("merges") or []) == 1
+              and denied_dco in landed_msg and denied_cla in landed_msg,
+              (rc, res, landed_msg))
+
+    with AcceptLab("deny_own_name_in_added_line") as lab:
+        deny_file = lab.dir / "push-deny"
+        deny_file.write_text("\\bGuardname\\b\n\\bContrib\\b\n", encoding="utf-8")
+        lab.g(lab.canon, "config", "loam.pushDeny", str(deny_file))
+        lab.fork_from(author=denied_author)
+        lab.fork_commit({"docs/guide.txt": "Authored by Guardname Contrib\n"})
+        lab.open_pr(title="Add clean guide note", opener="guard-contrib")
+        rc, res, _, _ = lab.accept()
+        check("p09: contributor's denied name in added line is still refused as push_deny",
+              rc != 0 and (res or {}).get("code") == "push_deny"
+              and len(lab.state().get("merges") or []) == 0,
+              (rc, res))
+
+    for lbl, bad_title in (
+        ("name_in_title", "Fix from Guardname Contrib"),
+        ("signoff_in_title", denied_dco),
+    ):
+        with AcceptLab(f"deny_own_{lbl}") as lab:
+            deny_file = lab.dir / "push-deny"
+            deny_file.write_text("\\bGuardname\\b\n\\bContrib\\b\n", encoding="utf-8")
+            lab.g(lab.canon, "config", "loam.pushDeny", str(deny_file))
+            lab.fork_from(author=denied_author)
+            lab.fork_commit({"docs/guide.txt": "clean content\n"})
+            lab.open_pr(title=bad_title, opener="guard-contrib")
+            rc, res, _, _ = lab.accept()
+            check(f"p09: contributor's denied name in PR title ({lbl}) is still refused as push_deny",
+                  rc != 0 and (res or {}).get("code") == "push_deny"
+                  and len(lab.state().get("merges") or []) == 0,
+                  (rc, res))
+
+    with AcceptLab("deny_own_name_in_path") as lab:
+        deny_file = lab.dir / "push-deny"
+        deny_file.write_text("\\bGuardname\\b\n\\bContrib\\b\n", encoding="utf-8")
+        lab.g(lab.canon, "config", "loam.pushDeny", str(deny_file))
+        lab.fork_from(author=denied_author)
+        lab.fork_commit({"docs/Guardname.txt": "clean content\n"})
+        lab.open_pr(title="Add clean guide note", opener="guard-contrib")
+        rc, res, _, _ = lab.accept()
+        check("p09: contributor's denied name in path is still refused as push_deny",
+              rc != 0 and (res or {}).get("code") == "push_deny"
+              and len(lab.state().get("merges") or []) == 0,
+              (rc, res))
+
+    # Direct unit boundary checks for _scan_text_against_deny / _strip_verified_identity_trailers:
+    # body text, non-final trailer paragraph, Co-authored-by, mismatched trailer email/name, and single-paragraph text.
+    with AcceptLab("deny_trailer_strip_boundaries") as lab:
+        deny_file = lab.dir / "push-deny"
+        deny_file.write_text("\\bGuardname\\b\n\\bContrib\\b\n", encoding="utf-8")
+        lab.g(lab.canon, "config", "loam.pushDeny", str(deny_file))
+        exempt = [denied_dco, denied_cla]
+        base_msg = f"Pull request #7 by @guard-contrib.\n\n{denied_dco}\n{denied_cla}\n"
+        check("p09: _scan_text_against_deny passes exact verified DCO+CLA trailers in final paragraph",
+              pa._scan_text_against_deny(
+                  commit_title="Clean title (#7)", commit_message=base_msg,
+                  paths=["docs/guide.txt"], added_lines=[("docs/guide.txt", "clean")],
+                  canonical=lab.canon, exempt_trailers=exempt,
+              ) == [])
+        for lbl, msg, ex in (
+            ("body_prose", f"Pull request #7 by @guard-contrib.\nNote from Guardname.\n\n{denied_dco}\n{denied_cla}\n", exempt),
+            ("middle_paragraph", f"Pull request #7 by @guard-contrib.\n\n{denied_dco}\n\nTrailing prose.\n", exempt),
+            ("co_authored_by", f"{base_msg}Co-authored-by: {denied_author[0]} <{denied_author[1]}>\n", exempt),
+            ("unverified_trailer_in_exempt", f"{base_msg}Co-authored-by: {denied_author[0]} <{denied_author[1]}>\n",
+             [*exempt, f"Co-authored-by: {denied_author[0]} <{denied_author[1]}>"]),
+            ("wrong_email_signoff", f"{base_msg}Signed-off-by: {denied_author[0]} <other@example.com>\n", exempt),
+            ("wrong_name_cla", f"{base_msg}Contributor-agreement: CLA-1.0 Other Guardname <{denied_author[1]}>\n", exempt),
+            ("single_paragraph", f"{denied_dco}\n", exempt),
+        ):
+            hits = pa._scan_text_against_deny(
+                commit_title="Clean title (#7)", commit_message=msg,
+                paths=["docs/guide.txt"], added_lines=[("docs/guide.txt", "clean")],
+                canonical=lab.canon, exempt_trailers=ex,
+            )
+            check(f"p09: _scan_text_against_deny still refuses {lbl}",
+                  "commit_message_denied" in hits, (lbl, hits))
 
     # Malformed patches refused cleanly via strict hunk-counted parser (invalid_patch).
     for lbl, bad_patch in (

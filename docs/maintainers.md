@@ -244,7 +244,10 @@ foreign-authored commit and the push gate keeps zero carve-outs:
   run by `(id, run_attempt)` on `.github/workflows/checks.yml`, job-name-free
   `checks_failed` message), opener authorship + DCO+CLA against `main:CLA.md`, and
   `loam.pushDeny` (strict hunk-counted LF-only parser honoring `allow` lines once,
-  before merge), `bin/loam-accept-pr` calls `PUT /repos/<repo>/pulls/<n>/merge`
+  before merge, excluding only the contributor's exact verified `Signed-off-by`
+  and `Contributor-agreement` lines in the composed message's final trailer
+  paragraph while still scanning the title, non-trailer body, paths, and added
+  lines), `bin/loam-accept-pr` calls `PUT /repos/<repo>/pulls/<n>/merge`
   with `merge_method: "squash"`, `sha: head_sha`, bound `commit_title`, and verbatim
   verified DCO+CLA trailers.
 - **One idempotent settle function & hold cleared last:** Before calling GitHub's
