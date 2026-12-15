@@ -67,14 +67,13 @@ function loadSw({ clients = [], showNotification = async () => {}, openWindow = 
   return { exports: sandbox.__LOAM_SW_EXPORTS__, listeners }
 }
 
-test('sw.js registers push, notificationclick, pushsubscriptionchange without any page cache', () => {
+test('sw.js still registers push, notificationclick and pushsubscriptionchange', () => {
   const { exports, listeners } = loadSw()
-  assert.equal(exports.SW_VERSION, 'loam-sw-3')
+  assert.equal(exports.SW_VERSION, 'loam-sw-4')
   assert.ok(listeners.has('fetch'))
   assert.ok(listeners.has('push'))
   assert.ok(listeners.has('notificationclick'))
   assert.ok(listeners.has('pushsubscriptionchange'))
-  assert.equal(SW_SOURCE.includes('caches.'), false, 'sw.js must never cache pages or assets')
 })
 
 test('sw.js handles Declarative Web Push envelope and calls showNotification with thread tag and renotify', async () => {

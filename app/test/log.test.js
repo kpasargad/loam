@@ -6,10 +6,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
-import path from 'node:path'
 import { once } from 'node:events'
-import { stat } from 'node:fs/promises'
-import { fileURLToPath } from 'node:url'
 
 import { createApp } from '../src/server.js'
 import { readConfig } from './key-fixture.js'
@@ -25,7 +22,6 @@ import {
 } from '../../plugins/_listed/dictation/server/transcribe.js'
 import { dictationApp } from './audio-servers.mjs'
 
-const PUBLIC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'public')
 import { TOKEN, fakeBroker, appAgainst, shut, closing, until, logInto, unreachableServer } from './harness.js'
 
 const REQUEST_KEYS = ['ts', 'level', 'event', 'id', 'method', 'path', 'query', 'status', 'bytes', 'ms']
@@ -94,13 +90,14 @@ test('a static file is a debug line; a static miss is not', async (t) => {
   t.after(() => shut(server))
   const url = `http://127.0.0.1:${server.address().port}`
 
-  await (await fetch(`${url}/`)).text()
+  const shell = await fetch(`${url}/`)
+  await shell.text()
   await (await fetch(`${url}/nothing-here.js`)).text()
   await until(() => lines.length >= 2)
   const byPath = Object.fromEntries(lines.map((l) => [l.path, l]))
   assert.equal(byPath['/'].level, 'debug')
   assert.equal(byPath['/'].status, 200)
-  assert.equal(byPath['/'].bytes, (await stat(path.join(PUBLIC, 'index.html'))).size, 'a piped file is counted too')
+  assert.equal(byPath['/'].bytes, Number(shell.headers.get('content-length')), 'the rendered document size is counted')
   assert.equal(byPath['/nothing-here.js'].level, 'info')
   assert.equal(byPath['/nothing-here.js'].status, 404)
 })
