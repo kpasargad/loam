@@ -28,10 +28,7 @@ import { composing } from './keys.js'
 // side of the send — so the two halves cannot drift, and the round trip is a
 // test rather than a hope (`test/compose.test.js`).
 //
-// What is **not** provable without a browser, and is named here so it is not
-// mistaken for tested: where the caret lands after the field is rebuilt. The
-// arithmetic of it is pure and is tested (`visibleCaret`); the placing of it is
-// a `Range` on a real selection, and there is no selection in the fixture.
+// The browser check exercises where a real selection lands after a redraw.
 
 import { mediaFrom } from './attach.js'
 
@@ -39,6 +36,7 @@ import { mediaFrom } from './attach.js'
 // mark is required: `-5` is a number a person typed, not a list.
 const BULLET = /^\s*([-*])\s+(.*)$/
 const NUMBER = /^\s*(\d+)[.)]\s+(.*)$/
+const inlineMark = (tag) => tag === 'strong' || tag === 'b' ? '**' : tag === 'code' ? '`' : ''
 
 // ------------------------------------------------------------- reading a line
 
@@ -188,7 +186,7 @@ export function setMarkdown(el, md, caret = null) {
   // the stylesheet's `:empty::before` and a field holding a blank line is not
   // empty to CSS.
   if (text !== '') for (const node of nodesFor(text, el.__paintMention)) el.appendChild(node)
-  if (caret !== null) placeCaret(el, visibleCaret(text, caret))
+  if (caret !== null) placeCaret(el, text, caret)
 }
 
 // ------------------------------------------------------------ reading the field
@@ -212,12 +210,14 @@ export function readField(el, point = null) {
   let started = false
 
   const hit = (node) => point && point.node === node
-  const at = (node) => {
-    if (hit(node)) caret = md.length
+  const at = (node, offset = 0) => {
+    if (hit(node) && point.offset === offset) caret = md.length
   }
 
   const inlineWalk = (node) => {
+    let i = 0
     for (const child of node.childNodes ?? []) {
+      at(node, i++)
       if (child.nodeType === 3) {
         const value = String(child.nodeValue ?? '')
         if (hit(child)) caret = md.length + Math.max(0, Math.min(Number(point.offset) || 0, value.length))
@@ -231,12 +231,12 @@ export function readField(el, point = null) {
         at(child)
         continue
       }
-      const wrap = tag === 'strong' || tag === 'b' ? '**' : tag === 'code' ? '`' : ''
+      const wrap = inlineMark(tag)
       md += wrap
-      at(child)
       inlineWalk(child)
       md += wrap
     }
+    at(node, i)
   }
 
   const line = (node, marker) => {
@@ -246,11 +246,12 @@ export function readField(el, point = null) {
     }
     started = true
     md += marker
-    at(node)
     inlineWalk(node)
   }
 
+  let i = 0
   for (const child of el.childNodes ?? []) {
+    at(el, i++)
     if (child.nodeType === 3) {
       // A browser typing into an empty field often leaves the first line as a
       // bare text node rather than a block, so it is a line like any other.
@@ -271,9 +272,11 @@ export function readField(el, point = null) {
       let n = 0
       for (const item of child.childNodes ?? []) {
         if (item.nodeType !== 1) continue
+        at(child, n)
         n += 1
         line(item, tag === 'ul' ? '- ' : `${n}. `)
       }
+      at(child, n)
       continue
     }
     if (tag === 'br') {
@@ -287,6 +290,7 @@ export function readField(el, point = null) {
     }
     line(child, '')
   }
+  at(el, i)
 
   return { md, text, caret }
 }
@@ -309,12 +313,24 @@ export function enterAt(md, caret) {
 
   if (line.kind === 'bullet' || line.kind === 'number') {
     if (line.body.trim() === '') {
-      return { md: `${text.slice(0, start)}${text.slice(end)}`, caret: start }
+      const before = text.slice(0, start)
+      // A paragraph typed immediately after an item is a Markdown continuation.
+      // Leave a blank separator so the caret is on a new paragraph instead.
+      const previous = lineKind(before.slice(0, -1).split('\n').at(-1) ?? '')
+      const separator = previous.kind === 'text' ? '' : '\n'
+      return { md: `${before}${separator}${text.slice(end)}`, caret: start + separator.length }
     }
     const marker = line.kind === 'bullet' ? `${line.mark} ` : `${line.n + 1}. `
     return { md: `${text.slice(0, at)}\n${marker}${text.slice(at)}`, caret: at + 1 + marker.length }
   }
   return { md: `${text.slice(0, at)}\n${text.slice(at)}`, caret: at + 1 }
+}
+
+// Shift+Enter at the end of an item continues or exits the list. In the
+// middle of a line it keeps its usual plain newline behavior.
+export function shiftEnterAt(md, caret) {
+  if (caret === md.length || md[caret] === '\n') return enterAt(md, caret)
+  return insertAt(md, caret, '\n')
 }
 
 // Backspace at the start of an item's own text turns the item back into a line
@@ -359,55 +375,36 @@ function contains(el, node) {
   return false
 }
 
-// Put the caret `offset` visible characters into the field. Walked rather than
-// computed, because the only thing that knows how long a text node is is the
-// text node.
-function placeCaret(el, offset) {
+// Find the line and then walk its drawn nodes, accounting for hidden marks on
+// both sides: the end of a bold run and just after it look the same but typing
+// at those two positions must behave differently.
+function placeCaret(el, md, caret) {
   const selection = globalThis.getSelection?.()
   if (!selection || !document.createRange) return
-  let left = Math.max(0, offset)
-  let target = null
-  const walk = (node) => {
-    if (target) return
-    for (const child of node.childNodes ?? []) {
-      if (target) return
-      if (child.nodeType === 3) {
-        const length = String(child.nodeValue ?? '').length
-        if (left <= length) {
-          target = { node: child, offset: left }
-          return
-        }
-        left -= length
-        continue
-      }
-      if (child.nodeType !== 1) continue
-      const tag = tagOf(child)
-      if (tag === 'br') continue
-      const line = tag === 'li' || tag === 'div'
-      walk(child)
-      if (target) return
-      // One `\n` per line, and the newline is *between* lines, so it is spent
-      // on the way out of a line rather than on the way in.
-      const empty = child.childNodes.length === 1 && tagOf(child.firstChild) === 'br'
-      if (line && child.nextSibling) {
-        if (left <= 0) {
-          target = { node: child, offset: empty ? 0 : child.childNodes.length }
-          return
-        }
-        left -= 1
-      } else if (line && !child.nextSibling && left <= 0) {
-        target = { node: child, offset: empty ? 0 : child.childNodes.length }
-        return
-      }
+  const at = Math.max(0, Math.min(caret, md.length))
+  const before = md.slice(0, at).split('\n')
+  const lines = Array.from(el.childNodes).flatMap(node => /^(ul|ol)$/.test(tagOf(node)) ? Array.from(node.childNodes) : [node])
+  const line = lines[before.length - 1] ?? el
+  const start = at - before.at(-1).length
+  const end = md.indexOf('\n', start)
+  let left = Math.max(0, at - start - lineKind(md.slice(start, end === -1 ? md.length : end)).marker)
+  let node = line, offset = 0
+  for (const child of line.childNodes) {
+    if (tagOf(child) === 'br') break
+    const wrap = inlineMark(tagOf(child)).length
+    const text = child.nodeType === 3 ? child : child.firstChild
+    const length = text.nodeValue.length
+    if (left < wrap) break
+    if (left <= wrap + length) {
+      node = text
+      offset = left - wrap
+      break
     }
+    left -= length + 2 * wrap
+    offset += 1
   }
-  walk(el)
   const range = document.createRange()
-  if (target) range.setStart(target.node, target.offset)
-  else {
-    range.selectNodeContents(el)
-    range.collapse(false)
-  }
+  range.setStart(node, offset)
   range.collapse(true)
   selection.removeAllRanges()
   selection.addRange(range)
@@ -474,7 +471,7 @@ export function richField(el, { sends = () => false, changed = () => {}, send = 
       const read = readField(el, point)
       if (read.caret === null) return
       event.preventDefault?.()
-      const next = event.shiftKey ? insertAt(read.md, read.caret, '\n') : enterAt(read.md, read.caret)
+      const next = event.shiftKey ? shiftEnterAt(read.md, read.caret) : enterAt(read.md, read.caret)
       setMarkdown(el, next.md, next.caret)
       changed()
       return

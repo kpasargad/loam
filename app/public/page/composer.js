@@ -56,6 +56,7 @@ const draft = richField(
     // first file chosen. Caught by `test/app.test.js`, 2026-09-22.
     key: 'draft',
     contenteditable: 'true',
+    dir: 'auto',
     role: 'textbox',
     'aria-multiline': 'true',
     enterkeyhint: 'enter',

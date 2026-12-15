@@ -39,6 +39,7 @@ const {
   renderedText,
   visibleCaret,
   enterAt,
+  shiftEnterAt,
   backspaceAt,
   insertAt,
   nodesFor,
@@ -159,12 +160,18 @@ test('Enter inside a list continues it, and Enter on an empty item ends it', () 
 
   // An item with nothing in it is the way out: the item becomes a line of plain
   // text, and the list above it is left alone.
-  assert.deepEqual(enterAt('- milk\n- ', 9), { md: '- milk\n', caret: 7 })
-  assert.deepEqual(enterAt('1. a\n2. ', 8), { md: '1. a\n', caret: 5 })
+  assert.deepEqual(enterAt('- milk\n- ', 9), { md: '- milk\n\n', caret: 8 })
+  assert.deepEqual(enterAt('1. a\n2. ', 8), { md: '1. a\n\n', caret: 6 })
 
   // Outside a list, Enter is a new line, which is what it has always been.
   assert.deepEqual(enterAt('a thought', 9), { md: 'a thought\n', caret: 10 })
   assert.deepEqual(enterAt('ab', 1), { md: 'a\nb', caret: 2 })
+})
+
+test('Shift+Enter continues or exits a list at the end of an item', () => {
+  assert.deepEqual(shiftEnterAt('1. hello', 8), { md: '1. hello\n2. ', caret: 12 })
+  assert.deepEqual(shiftEnterAt('1. hello\n2. ', 12), { md: '1. hello\n\n', caret: 10 })
+  assert.deepEqual(shiftEnterAt('1. hello', 5), { md: '1. he\nllo', caret: 6 })
 })
 
 test('Backspace at the start of an item turns it back into text, and nowhere else', () => {
