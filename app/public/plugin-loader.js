@@ -75,7 +75,12 @@ export function createPluginLoader({ registry, request, ui, changed = () => {}, 
     try { if (entry.cleanup) await bounded(Promise.resolve().then(entry.cleanup), 'cleanup') } catch (error) { st.failures.set(id, error.message) }
   }
   function failed(id, error) { st.failures.set(id, error.message || String(error)); stop(id); changed() }
+  // Sheets of plugins restarted by this pass stay attached until it ends.
   async function apply(rows, local = false) {
+    const release = styles?.hold()
+    try { return await applyRows(rows, local) } finally { release?.() }
+  }
+  async function applyRows(rows, local = false) {
     const eligible = rows.filter(row => row.effective && row.on && row.switch === 'plugin' && row.has?.page_main && !row.broken)
     const wanted = new Map(eligible.map(row => [row.id, row]))
     for (const [id, entry] of active) if (!wanted.has(id) || entry.signature !== JSON.stringify(wanted.get(id))) await stop(id)
