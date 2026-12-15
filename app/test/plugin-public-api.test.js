@@ -148,3 +148,21 @@ test('CSS refresh keeps the loaded sheet until success and cannot restore a remo
   handle.remove(); stale.onload()
   assert.deepEqual(nodes, [])
 })
+
+test('a plugin restarted by a catalog change keeps its sheet attached and adopts it back', async () => {
+  const { nodes, moves, doc } = styleDocument()
+  const styles = createPluginStyles(doc), row = { id: 'dictation', layer: 'yours' }
+  const first = styles.add(row, 'page/style.css'), sheet = nodes[0]
+  const release = styles.hold()
+  first.remove(); first.remove()
+  assert.deepEqual(nodes, [sheet], 'removed sheet stays attached while the pass is open')
+  const again = styles.add({ ...row, version: 2 }, 'page/style.css')
+  assert.deepEqual(nodes, [sheet], 'the same sheet is adopted, not refetched')
+  assert.deepEqual(moves, [sheet], 'nothing was inserted or moved after the first add')
+  release()
+  assert.deepEqual(nodes, [sheet], 'adopted sheet survives the end of the pass')
+  const gone = styles.add({ id: 'gone', layer: 'yours' }, 'page/style.css'), goneSheet = nodes[1]
+  const second = styles.hold(); gone.remove(); assert.deepEqual(nodes, [sheet, goneSheet]); second()
+  assert.deepEqual(nodes, [sheet], 'an unadopted sheet is dropped when the pass ends')
+  again.remove(); assert.deepEqual(nodes, [], 'outside a pass, removal is immediate')
+})
