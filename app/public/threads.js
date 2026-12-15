@@ -2453,7 +2453,8 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     if (field === 'engine') {
       options = catalog.map((p) => {
         const note = PROVIDER_CHOICE_NOTE[p.id] ?? null
-        const sub = [p.reason, note].filter(Boolean).join(' · ') || undefined
+        const reason = p.reason || (p.connected === true ? null : 'Not connected')
+        const sub = [reason, note].filter(Boolean).join(' · ') || undefined
         return { ...p, name: p.name ?? p.id, reason: sub, disabled: p.connected !== true }
       })
       if (Object.hasOwn(member, 'engine_override')) options.unshift({ id: '', name: 'Agent’s default' })
@@ -2469,21 +2470,26 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
         })),
       ]
       const savedBase = baseModelId(prov, member.model)
-      if (savedBase && !options.some((m) => m.id === savedBase)) options.push({ id: savedBase, name: modelName(member), reason: 'Saved model' })
+      if (savedBase && !options.some((m) => m.id === savedBase)) options.push({ id: savedBase, name: modelName(member), reason: prov?.reason || 'Saved model · not offered now', disabled: true })
     } else {
       const listed = memberEfforts(member)
       options = [
         { id: '', name: defaultEffortLabel(member) },
         ...listed,
       ]
-      if (member.effort && !options.some((e) => e.id === member.effort)) options.push({ id: member.effort, name: member.effort, reason: 'Saved level' })
+      if (member.effort && !options.some((e) => e.id === member.effort)) options.push({ id: member.effort, name: member.effort, reason: 'Saved level · not offered now', disabled: true })
     }
     const selected = field === 'engine' ? engineOverride(member) : field === 'model' ? baseModelId(prov, member.model) : member[field]
     const close = () => { o.choice = null; o.configurationFocus = label; redraw() }
+    const optionTitle = option => {
+      const title = field === 'model' && !option.isVariant ? modelTooltip(prov, option.id) : option.name
+      return option.disabled && option.reason ? `${title} · ${option.reason}` : title
+    }
     return menuSurface(h('div', { class: 'tt-configuration-options', id: elementId(`tt-${field}-${member.persona}-options`), role: 'listbox' }, ...options.map((option) => settingsRow({ title: option.name, sub: option.reason,
         lead: field === 'engine' ? providerMark(option.id, 18) : null,
         right: (option.id ?? '') === (selected ?? '') ? icon.check(16) : null,
         onclick: async () => {
+          if (option.disabled) return
           o.choice = null
           const value = option.id || null
           if (value !== selected) {
@@ -2507,8 +2513,9 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
           }
           if (st.open === o) { o.configurationFocus = label; redraw() }
         }, props: { class: `setrow${(option.id ?? '') === (selected ?? '') ? ' on' : ''}`, role: 'option',
-          'aria-selected': String((option.id ?? '') === (selected ?? '')), 'aria-disabled': String(Boolean(option.disabled)), tabindex: '-1', 'data-value': option.id ?? '', disabled: option.disabled,
-          title: field === 'model' ? (option.isVariant ? option.name : modelTooltip(prov, option.id)) : option.name } }))),
+          'aria-selected': String((option.id ?? '') === (selected ?? '')), 'aria-disabled': String(Boolean(option.disabled)),
+          'aria-description': option.disabled ? option.reason : null, tabindex: '-1', 'data-value': option.id ?? '', disabled: option.disabled,
+          title: optionTitle(option) } }))),
       { title: label, close, heading: false, anchored: true, initialFocus: 'selected', width: 320,
         anchor: `[id=${JSON.stringify(elementId(`tt-${field}-${member.persona}`))}]` })
   }

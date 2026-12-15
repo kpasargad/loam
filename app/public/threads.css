@@ -348,6 +348,15 @@
 .tt-configuration-options .setrow.on { background:var(--latte-control-selected); color:var(--latte-control-selected-ink); }
 .tt-configuration-options .setrow.on :is(.setrow-sub,.setrow-value) { color:inherit; }
 .tt-configuration-options .setrow-sub { white-space:normal; }
+:root .tt-configuration-options .setrow:disabled { color:var(--paper-ink-3); opacity:1; cursor:default; }
+:root .tt-configuration-options .setrow:disabled :is(.setrow-sub,.setrow-value,.provider-mark) { color:var(--paper-ink-3); }
+@media (hover: hover) {
+  :root .tt-configuration-options .setrow:disabled:hover { background:transparent; }
+  :root .tt-configuration-options .setrow.on:disabled:hover { background:var(--paper-hover); }
+}
+:root .tt-configuration-options .setrow:disabled:active { background:transparent; }
+:root .tt-configuration-options .setrow.on:disabled,
+:root .tt-configuration-options .setrow.on:disabled:active { background:var(--paper-hover); color:var(--paper-ink-3); }
 .tt-configuration-add { display:flex; flex-wrap:wrap; gap:8px; padding-top:8px; }
 .tt-configuration-add .pillbtn { min-height:44px; }
 .tt-configuration-foot { display:flex; align-items:center; justify-content:space-between; gap:12px; border-top:1px solid var(--paper-rule); padding-top:12px; }

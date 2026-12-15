@@ -52,6 +52,7 @@ levels only for models that support them. An explicit choice in
 Settings › Agents or a thread's Providers & models (or Thread details) stays selected if its sign-in
 stops working. A thread using the agent's default inherits it on the next turn.
 Each thread member can also override its **Thinking** level beside Provider and Model whenever the active model supports thinking levels (hidden only when a model offers none, such as non-reasoning OpenCode models); Gemini/Antigravity models whose CLI IDs encode a level suffix (such as `gemini-4-neon-high`) are parsed into a single base model plus a separate **Thinking** level across threads, composer pills, reply details, and Settings › Agents, resolving back to the concrete variant ID when running. Switching to an incompatible provider or model clears or adapts the thinking level automatically. The composer pill shows the effective model and thinking level together when one is set, and each reply records the thinking level it ran with so clicking a reply's timestamp shows it alongside the turn's details.
+The chat’s model and thinking pickers dim options that cannot be selected and show the reason when it is available. An unavailable saved choice stays visible.
 Changing a member's model or thinking level applies to its next turn. Claude's acknowledgement
 stays in the session journal, and the thread waits for the agent's reply. An
 automatic choice stays empty until a provider connects. Models and thinking
