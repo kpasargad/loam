@@ -41,7 +41,8 @@ Native Activity dialogs use their own backdrop. The image viewer opens as a
 modal dialog above its caller, including a plugin’s Settings sheet. Inline
 mention and Market suggestions keep keyboard focus in their editor. Their
 `data-menu-inputs` selector identifies the nearby controls that still belong
-to the open picker.
+to the open picker. For mentions that includes Send in the same composer: a
+click or tap sends the draft as written even while suggestions are open.
 
 The Playwright regression runs in the app suite when `LOAM_PLAYWRIGHT` points
 to the installed module. Run it on its own with
