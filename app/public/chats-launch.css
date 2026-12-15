@@ -1,0 +1,28 @@
+#saved-chats {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  overflow: auto;
+  color-scheme: light dark;
+  color: CanvasText;
+  background: Canvas;
+  font: 16px/1.4 system-ui, sans-serif;
+}
+#saved-chats section {
+  box-sizing: border-box;
+  min-height: 100%;
+  padding: max(24px, env(safe-area-inset-top)) 20px max(24px, env(safe-area-inset-bottom));
+}
+#saved-chats h1 { margin: 0 0 8px; font: bold 32px/1.1 system-ui, sans-serif; }
+#saved-chats p { margin: 0 0 16px; }
+#saved-chats h2 { margin: 24px 0 4px; font: 600 13px system-ui, sans-serif; }
+#saved-chats ul { list-style: none; margin: 0; padding: 0; }
+#saved-chats li {
+  padding: 12px 0;
+  border-bottom: 1px solid color-mix(in srgb, CanvasText 16%, Canvas);
+  overflow-wrap: anywhere;
+}
+#saved-chats a { color: LinkText; }
+@media (min-width: 1100px) {
+  #saved-chats section { width: 360px; border-right: 1px solid color-mix(in srgb, CanvasText 16%, Canvas); }
+}

@@ -209,6 +209,9 @@ ES modules in the browser (`app/public/`), with `app/public/ui.js` (`h()` +
 `morph()`) for DOM diffing and `app/public/markdown.js` for DOM-only Markdown
 rendering (never `innerHTML` for agent replies).
 
+- `app/public/chats-launch.js` paints a saved title list before the normal web
+  app starts. `app/src/static.js` builds the standalone document from the app
+  entry, and `app/public/sw.js` saves that document for returning Chats launches.
 - `lib/loam_apps.py`, `lib/loam_deploy.py`, `lib/loam_autodeploy.py`,
   `lib/loam_browser_proxy.py` — Apps list, Caddy/Authelia/unit deployment
   rendering, post-land app deployment and lazy-wake proxy for the agents'

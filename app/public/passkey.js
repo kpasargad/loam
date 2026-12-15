@@ -1,5 +1,6 @@
 import { h } from './ui.js'
 import { authenticatedFetch } from './auth.js'
+import { forgetChatTitles } from './chats-launch.js'
 import { copyText } from './clipboard.js'
 import { formatDate } from './time.js'
 import { installation } from './installation.js'
@@ -128,7 +129,7 @@ export function createPasskey({ changed, request = authenticatedFetch, later = s
         h('div', { class: 'account-row-who' },
           h('h3', { class: 'account-row-title', text: 'Sign out' }),
           h('p', { class: 'account-row-sub', text: 'Sign out of Loam in this browser. Your agents keep working.' })),
-        h('a', { class: 'pillbtn account-action signout', href: authLogoutURL(), text: 'Sign out' })))
+        h('a', { class: 'pillbtn account-action signout', href: authLogoutURL(), onclick: forgetChatTitles, text: 'Sign out' })))
   }
   // Settings › Account (2026-11-30): Password, Passkeys and Sign out as rows of
   // one Signing in card.

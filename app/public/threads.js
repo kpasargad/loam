@@ -16,6 +16,7 @@ import { follower } from './follow.js'
 import { layoutPixels, uiScale } from './scale.js'
 import { modelPill, settingsRow, listHeading, personaGrid, rowTop, chatHeader, chatFrame, chatDock, agentProse, userBubble, messageFiles, replyImages, stepFold, thinkingLine, emptyConversation, panelHeader, settingsNav, selectionMark, createMessageState, sheetHandle } from './chat-ui.js'
 import { authenticatedFetch as fetch, authExpired, failureSentence } from './auth.js'
+import { saveChatTitles } from './chats-launch.js'
 import { createPermissionCards } from './permission-cards.js'
 import { h, kept, blob, avatarLook, icon, dress } from './ui.js'
 import { askAgentButton, errorBanner, formatErrorHandoffRows } from './error-handoff.js'
@@ -205,6 +206,9 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
   let transferred = null
   let proseSerial = 0
   let listLink = null, fixtureListStream = null, stopFixtureList = null
+  function saveListTitles() {
+    if (!sidePanel && !authExpired()) saveChatTitles(st.threads, st.fixture)
+  }
   const removals = new Map()
   function cancelRemoval(id) {
     clearTimeout(removals.get(id)?.timer)
@@ -227,6 +231,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
           cancelRemoval(id)
           visits.delete(id)
           st.threads = st.threads.filter((t) => t.id !== id)
+          saveListTitles()
           listingRequest++
           if (st.open?.thread.id === id) {
             generation++; stopStream()
@@ -365,6 +370,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     else if (e.type === 'thread.removed') {
       if (typeof e.thread === 'string') confirmRemoval(e.thread)
     } else return
+    saveListTitles()
     listingRequest++; redraw()
   }
   function stopList() {
@@ -397,6 +403,7 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
       for (const row of body.threads) cancelRemoval(row.id)
       if (Array.isArray(body.agents)) { runtimeAgents = body.agents; recordFaceSlots(body.agents) }
       st.threads = body.threads.sort(compareThreads); st.available = true; st.error = ''; ensureList()
+      saveListTitles()
       // A list request can predate a PATCH; it never overwrites the open record.
     } catch (error) {
       if (ticket !== listingRequest) return

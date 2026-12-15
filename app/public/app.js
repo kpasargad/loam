@@ -90,6 +90,11 @@ import { closeVisualView } from './reply-visuals.js'
 import { h, morph, kept, blob, icon, wave, loamMark, on as onNode } from './ui.js'
 import { configureErrorHandoff, createErrorTracker, askAgentButton, errorBanner, errorActions, errorThreadTitle, beginErrorRenderPass, endErrorRenderPass, recordFailedRequest, recordServerReachable } from './error-handoff.js'
 
+const launchAddress = globalThis.location?.href && new URL(location.href)
+if (launchAddress?.searchParams.has('live-chats')) {
+  launchAddress.searchParams.delete('live-chats')
+  history.replaceState(history.state, '', launchAddress)
+}
 const lastClassicSession = rememberedSession()
 const store = createStore()
 let appHostBridge = null
@@ -173,12 +178,14 @@ const WIDE = 1100
 // nothing behind the login can be fetched any more. Until 0.2.1 it was a bare
 // line and a link.
 function signInAgain() {
+  const href = new URL(globalThis.location?.href ?? '/', 'http://placeholder')
+  if (href.pathname === '/') href.searchParams.set('live-chats', '1')
   return h('main', { class: 'signin-again', key: 'screen:signin-again' },
     h('div', { class: 'signin-again-sheet' },
       loamMark(52),
       h('h1', { class: 'display', text: 'Your session has ended' }),
       h('p', { class: 'signin-again-intro', text: 'Sign in again to carry on. Your agents kept working.' }),
-      h('a', { class: 'pillbtn primary', href: globalThis.location?.href ?? '/', text: 'Sign in again' })))
+      h('a', { class: 'pillbtn primary', href: href.pathname + href.search + href.hash, text: 'Sign in again' })))
 }
 
 function isWide() {
@@ -1148,6 +1155,10 @@ function render() {
     deletion.restoreId ? h('button', { class: 'listnotice-act', type: 'button', text: 'Undo', disabled: deletion.busy, onclick: () => undoFileDeletion(deletion) }) : null,
     deletion.isError ? askAgentButton({ message: deletion.text, surface: 'files-restore-toast', page: 'Files', variant: 'toast', compact: true, inThread: false, onSent: () => { deletedFileNotice = null; clearTimeout(deletedFileNoticeTimer) } }) : null) : null
   morph(root, authExpired() || welcoming ? [screen] : [notice, screen, deleted, ...registry.draw('app.overlay', { slot: 'overlay', screen: state.screen, wide: state.wide })])
+  if (authExpired() || !onboarding.checking && (threads.st.available || !modern || onboarding.needed)) {
+    const saved = document.getElementById('saved-chats')
+    if (saved) { saved.remove(); root.inert = false }
+  }
   endErrorRenderPass()
   page.fitToolOutputs(); if (modern || state.wide && state.navigator === 'chats') threads.afterRender()
   if (panels.visible()) sidePanel.afterRender()

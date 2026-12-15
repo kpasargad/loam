@@ -1,18 +1,27 @@
-// Loam service worker — installability, Web Share Target relay, and Web Push.
-//
-// Deliberately no page/asset cache: this page is a window onto a session that
-// runs on the host, and a stale shell serving a stale transcript would be worse
-// than no page at all. Only POST /_share is intercepted so Android WebAPK share
-// payloads (which can arrive with Origin: null) are relayed via same-origin
-// fetch to the matching enabled plugin(s).
+// Loam service worker — saved Chats launch, Web Share Target, and Web Push.
+// The launch document is the only cached response. Live app resources and API
+// requests still go through the browser's ordinary loading path.
 
-const SW_VERSION = 'loam-sw-3'
+const SW_VERSION = 'loam-sw-4'
+const CHATS_DOCUMENT = '/chats-launch.html'
+const CHATS_CACHE = 'loam-chats-launch'
 const SHARE_ACTION = '/_share'
 const SHARE_DB_NAME = 'loam-share-v1'
 const SHARE_DB_STORE = 'pending'
 const SHARE_TTL_MS = 15 * 60 * 1000
 
-self.addEventListener('install', () => self.skipWaiting())
+let refreshingChats
+function refreshChatsDocument() {
+  refreshingChats ??= (async () => {
+    const response = await fetch(CHATS_DOCUMENT, { cache: 'no-cache', redirect: 'error', signal: AbortSignal.timeout(4000) })
+    if (!response.ok || response.headers.get('x-loam-chats-launch') !== '1') return
+    const cache = await caches.open(CHATS_CACHE)
+    await cache.put(CHATS_DOCUMENT, response)
+  })().catch(() => {}).finally(() => { refreshingChats = null })
+  return refreshingChats
+}
+
+self.addEventListener('install', event => event.waitUntil(Promise.all([self.skipWaiting(), refreshChatsDocument()])))
 self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()))
 
 function safeSameOriginPath(value) {
@@ -282,15 +291,17 @@ async function handleShare(request) {
 }
 
 self.addEventListener('fetch', (event) => {
-  if (event.request.method !== 'POST') return
-  let url
-  try {
-    url = new URL(event.request.url)
-  } catch {
-    return
+  const request = event.request
+  const url = new URL(request.url)
+  if (url.origin !== self.location.origin) return
+  if (request.method === 'POST' && url.pathname === SHARE_ACTION) {
+    event.respondWith(handleShare(request))
+  } else if (request.method === 'GET' && request.mode === 'navigate' && url.pathname === '/' &&
+      (!url.search || url.search === '?threads=fixture')) {
+    event.respondWith(caches.match(CHATS_DOCUMENT, { cacheName: CHATS_CACHE }).catch(() => null)
+      .then(page => page ?? fetch(request)))
+    event.waitUntil(refreshChatsDocument())
   }
-  if (url.origin !== self.location.origin || url.pathname !== SHARE_ACTION) return
-  event.respondWith(handleShare(event.request))
 })
 
 // ------------------------------------------------------------------ web push

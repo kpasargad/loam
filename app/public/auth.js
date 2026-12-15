@@ -1,3 +1,5 @@
+import { forgetChatTitles } from './chats-launch.js'
+
 // A portal expiry is terminal for this page. Every API caller shares the latch,
 // including background speech lookups and stream reconnects.
 //
@@ -27,6 +29,7 @@ export function authFailure(response) {
 export function expireAuth() {
   if (expired) return
   expired = true
+  forgetChatTitles()
   if (typeof globalThis.dispatchEvent === 'function' && typeof CustomEvent === 'function') globalThis.dispatchEvent(new CustomEvent('loam:signin'))
 }
 const refused = () => Object.assign(new Error('Sign in again'), { status: 401 })
