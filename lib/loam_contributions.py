@@ -84,7 +84,14 @@ PLACES = ("agent.tool", "agent.prompt", "schedule.kind", "settings.entry",
           "plugin.service",
           # 2026-11-28: a PWA Web Share Target merged into Loam's own
           # /manifest.webmanifest and relayed by sw.js (docs/plugins.md).
-          "web.share_target")
+          "web.share_target",
+          # 2026-12-13: an app shortcut (a long-press on the installed app's
+          # icon) merged into the same manifest's `shortcuts`; it opens
+          # Loam's page at /?shortcut=<id>.<shortcut id> (docs/plugins.md).
+          "web.shortcut")
+# What an installed app's launcher shows at most: Android shows four.
+SHORTCUTS_MAX = 4
+SHORTCUT_ID = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
 # The checks the host runs itself for a `settings.secret` (`check: builtin:<n>`),
 # so a plugin needs no code of its own to have its key checked:
 # lib/loam_keys.py.
@@ -188,7 +195,7 @@ def _when_matches(plugin: dict, entry: dict, values: dict | None = None) -> bool
     return current in when["in"]
 
 
-def contributes_of(value, folder: Path | None, warnings: list[str]) -> dict:
+def contributes_of(value, folder: Path | None, warnings: list[str], *, plugin_id: str = "") -> dict:
     """The manifest's `contributes:` checked and normalised; a
     ContributionError for anything that makes it unusable. An unknown place
     is a warning, kept out."""
@@ -562,6 +569,33 @@ def contributes_of(value, folder: Path | None, warnings: list[str]) -> dict:
                             f"{where}: `description` is text of at most 160 characters")
                     item["description"] = description.strip()
                 items.append(item)
+            elif place == "web.shortcut":
+                sid = e.get("id")
+                if not isinstance(sid, str) or not SHORTCUT_ID.match(sid):
+                    raise ContributionError(f"{where}: `id` is a short name "
+                                            f"(lower-case letters, digits, dashes)")
+                if any(i["id"] == sid for i in items):
+                    raise ContributionError(f"{where}: `id` {sid!r} is used twice")
+                if len(items) >= SHORTCUTS_MAX:
+                    raise ContributionError(f"{where}: at most {SHORTCUTS_MAX} shortcuts")
+                item = {"id": sid}
+                if "url" in e:
+                    url = e["url"]
+                    prefix = f"/x/{plugin_id}/"
+                    if not plugin_id or not _shortcut_page(url, prefix):
+                        raise ContributionError(f"{where}: `url` is a plain page path under {prefix}")
+                    item["url"] = url
+                for key, most, needed in (("name", 60, True), ("short_name", 30, False),
+                                          ("description", 160, False)):
+                    said = e.get(key)
+                    if said is None and not needed:
+                        continue
+                    if (not isinstance(said, str) or not said.strip() or len(said.strip()) > most
+                            or any(ord(c) < 32 for c in said)):
+                        raise ContributionError(
+                            f"{where}: `{key}` is one line of text of at most {most} characters")
+                    item[key] = said.strip()
+                items.append(item)
             elif place == "box.listener":
                 proc = e.get("process")
                 why = e.get("why")
@@ -584,6 +618,14 @@ def _vault_rel(path) -> bool:
     parts = path.strip().strip("/").split("/")
     return (not path.startswith("/") and all(p and p not in (".", "..") for p in parts)
             and not any(ord(c) < 32 or c in "\\" for c in path))
+
+
+def _shortcut_page(url, prefix: str) -> bool:
+    if not isinstance(url, str) or len(url) > 200 or not url.startswith(prefix):
+        return False
+    return url == prefix or all(
+        re.fullmatch(r"[A-Za-z0-9._~-]+", part) and part not in (".", "..")
+        for part in url[len(prefix):].removesuffix("/").split("/"))
 
 
 def _share_rel_path(path) -> bool:
@@ -661,6 +703,8 @@ def declared(contrib: dict) -> dict:
                 kinds.append("text/links")
             targets.append(", ".join(kinds))
         out["share_target"] = sorted(targets)
+    if contrib.get("web.shortcut"):
+        out["shortcuts"] = sorted(s["name"] for s in contrib["web.shortcut"])
     return out
 
 

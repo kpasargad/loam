@@ -1265,7 +1265,7 @@ def manifest_of(data: dict, folder_name: str | None,
     import loam_contributions  # noqa: PLC0415
     try:
         contrib = loam_contributions.contributes_of(data.get("contributes"), folder,
-                                                    warnings)
+                                                     warnings, plugin_id=pid)
     except loam_contributions.ContributionError as exc:
         raise ManifestError(str(exc))
     # The providers whose keys it uses (2026-11-18, shared keys): shown

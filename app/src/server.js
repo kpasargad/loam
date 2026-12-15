@@ -31,6 +31,7 @@ import { createAppMedia } from './app-media.js'
 import { serverFacts, signedIn } from './about.js'
 import { archiveFilename, shouldExclude, streamZipArchive } from './archive.js'
 import { extractShareTargets, mergeManifest, SHARE_ACTION } from './share-targets.js'
+import { extractShortcuts, mergeShortcuts } from './web-shortcuts.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const MAX_BODY = 1 << 20 // a message from a phone; not a file upload
@@ -85,13 +86,15 @@ export function createApp({
       } })
     } catch { return await fallbackThemes }
   }
-  async function activeShareTargets() {
+  async function enabledPlugins() {
     try {
       const out = await broker.json('GET', '/v1/plugins', undefined, { signal: AbortSignal.timeout(3000) })
       if (out.status !== 200) return []
-      const body = JSON.parse(out.body)
-      return extractShareTargets(body.plugins)
+      return JSON.parse(out.body).plugins ?? []
     } catch { return [] }
+  }
+  async function activeShareTargets() {
+    return extractShareTargets(await enabledPlugins())
   }
   const content = createContent({ origin: config.filesContentOrigin, broker })
   const contentHost = config.filesContentOrigin ? new URL(config.filesContentOrigin).host : null
@@ -226,13 +229,17 @@ export function createApp({
       }
 
       // Dynamic PWA manifest: merges enabled plugins' `contributes["web.share_target"]`
-      // into Loam's single Web Share Target (`/_share`). When no plugin contributes
-      // one, serves the static `manifest.webmanifest` verbatim.
+      // into Loam's single Web Share Target (`/_share`), and their
+      // `contributes["web.shortcut"]` into its app shortcuts (2026-12-13). When
+      // no plugin contributes either, serves the static `manifest.webmanifest`
+      // verbatim.
       if (pathname === '/manifest.webmanifest' && ['GET', 'HEAD'].includes(req.method)) {
         const raw = await readFile(path.join(publicDir, 'manifest.webmanifest'), 'utf8')
-        const targets = await activeShareTargets()
-        const body = targets.length > 0
-          ? JSON.stringify(mergeManifest(JSON.parse(raw), targets), null, 2) + '\n'
+        const plugins = await enabledPlugins()
+        const targets = extractShareTargets(plugins)
+        const shortcuts = extractShortcuts(plugins)
+        const body = targets.length > 0 || shortcuts.length > 0
+          ? JSON.stringify(mergeShortcuts(mergeManifest(JSON.parse(raw), targets), shortcuts), null, 2) + '\n'
           : raw
         res.writeHead(200, { 'content-type': 'application/manifest+json; charset=utf-8', 'cache-control': 'no-cache' })
         return res.end(req.method === 'HEAD' ? '' : body)

@@ -397,7 +397,10 @@ uses `loam-building-a-plugin` to show what would change in chat, bring in
 what the owner wants, or keep this version and leave it quiet. Enabled server
 plugins that declare `contributes.web.share_target` are merged into Loam's PWA
 manifest so Android **Share → Loam** routes shared files or links straight to
-the matching plugin (or shows a chooser if more than one accepts the type).
+the matching plugin (or shows a chooser if more than one accepts the type). A plugin
+that declares `contributes.web.shortcut` adds an app shortcut (a long-press on
+the installed app's icon). It can open the plugin's own page directly under
+`/x/<id>/`; otherwise it opens Loam at `/?shortcut=<plugin>.<id>`.
 
 **History and backup.** Every fifteen minutes Your files (the vault) and Agent
 files (the workspaces) are each committed to their own git history on the
