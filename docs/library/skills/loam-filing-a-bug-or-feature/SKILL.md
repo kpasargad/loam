@@ -214,8 +214,9 @@ Loam?”*
 
 ### As a real pull request (owner's GitHub connected)
 
-The engineer prepares only that one change on a clean branch based on the
-running release (or `origin/main` when tracking `main` — GitHub Actions runs
+The engineer prepares only that one change on a clean branch based on an
+ancestor of the target repository's `main` (fetched directly from the target
+repository, never `origin/main`; local bases are refused — GitHub Actions runs
 the public sign-off, app, and runtime checks on the pull request, and
 maintainers squash-merge accepted pull requests onto `main` under the
 contributor's name with their verified sign-off and agreement lines carried; if

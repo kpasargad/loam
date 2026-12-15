@@ -993,15 +993,21 @@ export function createReportCardWidget({
     diffText = '',
     files = [],
     commits = [],
+    githubCommits = null,
+    githubFiles = null,
     reportTitle = '',
     expanded = false,
     collapsible = false,
     isSent = false,
   }) {
     const parsedFiles = parseUnifiedDiff(diffText)
-    const fileCount = files.length || parsedFiles.length
-    const label = fileCount
-      ? `What changes · ${fileCount} ${fileCount === 1 ? 'file' : 'files'}`
+    const fileCount = Number.isInteger(githubFiles) ? githubFiles : (files.length || parsedFiles.length)
+    const commitCount = Number.isInteger(githubCommits) ? githubCommits : commits.length
+    const countParts = []
+    if (commitCount > 0) countParts.push(`${commitCount} ${commitCount === 1 ? 'commit' : 'commits'}`)
+    if (fileCount > 0) countParts.push(`${fileCount} ${fileCount === 1 ? 'file' : 'files'}`)
+    const label = countParts.length
+      ? `What changes · ${countParts.join(' · ')}`
       : 'What changes'
     const shownCommits = significantCommits(commits, reportTitle)
     const commitSummary = shownCommits.length
@@ -1136,6 +1142,8 @@ export function createReportCardWidget({
               diffText,
               files,
               commits: Array.isArray(report?.commits) ? report.commits : [],
+              githubCommits: report?.github_commits,
+              githubFiles: report?.github_files,
               reportTitle: rTitle,
               expanded: true,
               collapsible: false,
@@ -1542,6 +1550,8 @@ export function createReportCardWidget({
                 diffText,
                 files,
                 commits: Array.isArray(report?.commits) ? report.commits : [],
+                githubCommits: report?.github_commits,
+                githubFiles: report?.github_files,
                 reportTitle: rTitle,
                 expanded: true,
                 collapsible: false,
@@ -1644,8 +1654,10 @@ export function createReportCardWidget({
       const branchMoved = Boolean(rec.data.branch_moved)
       const accountChanged = Boolean(rec.data.account_changed)
       const agreementChanged = Boolean(rec.data.agreement_changed)
+      const ancestryInvalid = Boolean(rec.data.ancestry_invalid)
+      const ancestryReason = rec.data.ancestry_invalid_reason || ''
       const repoChanged = Boolean(rec.data.repo_changed || rec.data.relay_changed)
-      const blocked = branchMoved || accountChanged || agreementChanged || repoChanged || rec.errorCode === 'privacy' || rec.errorCode === 'branch_moved' || rec.errorCode === 'account_changed' || rec.errorCode === 'agreement_changed'
+      const blocked = branchMoved || accountChanged || agreementChanged || ancestryInvalid || repoChanged || rec.errorCode === 'privacy' || rec.errorCode === 'branch_moved' || rec.errorCode === 'account_changed' || rec.errorCode === 'agreement_changed' || rec.errorCode === 'foreign_ancestry'
       const canSend = connected && !blocked
       const commits = Array.isArray(report.commits) ? report.commits : []
       const files = Array.isArray(report.files) ? report.files : []
@@ -1748,6 +1760,8 @@ export function createReportCardWidget({
         diffText: report.diff || '',
         files,
         commits,
+        githubCommits: report.github_commits,
+        githubFiles: report.github_files,
         reportTitle: report.title || '',
         expanded: rec.diffExpanded,
         collapsible: true,
@@ -1862,6 +1876,7 @@ export function createReportCardWidget({
         || (branchMoved ? 'This change was edited after this card was made. Ask your agent for a fresh card before sending.' : '')
         || (accountChanged ? 'Your connected GitHub account changed after this card was made. Ask your agent for a fresh card.' : '')
         || (agreementChanged ? 'This offer was prepared before the current contributor agreement. Ask your agent for a fresh card before sending.' : '')
+        || (ancestryInvalid ? (ancestryReason || 'This offer would include extra local commits from this install. Ask your agent for a fresh card before sending.') : '')
         || (repoChanged ? 'The destination changed after this card was made. Ask your agent for a fresh card.' : '')
 
       const actions = []

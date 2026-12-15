@@ -113,6 +113,9 @@ function makeFixturePr(id, { topic, connected = true }) {
     base_branch: 'main',
     base_sha: '001122334455',
     base_label: 'release 0.2.52',
+    upstream_sha: '001122334455',
+    github_commits: 1,
+    github_files: 2,
     head_branch: 'flush-trailing-reply-buffer',
     head_sha: '9b30f1e2a4c6',
     removed: { 'your name': 1, "this install's web address": 1 },
@@ -185,6 +188,7 @@ async function startHarness() {
     cardStates: {},
     discoverReady: false,
     branchMoved: false,
+    ancestryInvalid: false,
     prAppConfigured: false,
     sendStartsGrant: false,
     deviceGrant: null,
@@ -214,6 +218,7 @@ async function startHarness() {
     state.cardMode = nextMode
     state.discoverReady = false
     state.branchMoved = false
+    state.ancestryInvalid = false
     state.prAppConfigured = nextMode === 'grant' || nextMode === 'grant-renew'
     state.sendStartsGrant = false
     state.deviceGrant = null
@@ -313,6 +318,8 @@ async function startHarness() {
       repo_changed: false,
       branch_moved: state.branchMoved,
       branch_moved_reason: state.branchMoved ? 'The prepared branch moved since this preview was saved. Prepare a fresh preview and show a fresh card before sending.' : null,
+      ancestry_invalid: Boolean(state.ancestryInvalid),
+      ancestry_invalid_reason: state.ancestryInvalid ? 'This offer was built on local commits that are not on loamhq/loam:main, which would send 12 extra commit(s). Ask your agent for a fresh card before sending.' : null,
       github_connected: connected,
       github_now_connected: false,
       github_now_login: null,
@@ -578,7 +585,7 @@ try {
     assert.ok(cardText.includes(`Goes to Loam on GitHub, from your account @${SAMPLE_LOGIN}.`), 'shows plain subtitle')
     assert.ok(cardText.includes('public copy of Loam under your account'), 'shows plain first-time copy note')
     assert.ok(cardText.includes('What it says'), 'shows plain description heading')
-    assert.ok(cardText.includes('What changes · 2 files'), 'shows plain changes heading')
+    assert.ok(cardText.includes('What changes · 1 commit · 2 files'), 'shows plain changes heading with GitHub commit and file counts')
     assert.ok(cardText.includes('CONTRIBUTING.md · 2 lines added'), 'collapsed summary shows CONTRIBUTING.md plain words')
     assert.ok(cardText.includes('lib/loam_thread_engine.py · 3 added, 2 removed'), 'collapsed summary shows python file plain words')
     assert.ok(cardText.includes('Taken out:'), 'shows scrub summary')
@@ -751,6 +758,17 @@ try {
     assert.equal(btnText, 'Connect GitHub')
     await page.click('.report-card-btn.primary')
     await page.waitForFunction(() => document.body.textContent?.includes('GitHub'), { timeout: 5000 })
+    await context.close()
+  }
+
+  // 2a. Foreign-ancestry / pre-fix draft blocks Send and asks for a fresh card
+  h.reset('open')
+  h.state.ancestryInvalid = true
+  {
+    const { context, page } = await openThread(browser, { appUrl: h.appUrl, tid: h.tid, width: 390, height: 844, mode: 'light' })
+    const alertText = await page.locator('.report-card-error').textContent()
+    assert.ok(alertText.includes('12 extra commit(s)') && alertText.includes('fresh card'), alertText)
+    assert.equal(await page.locator('.report-card-btn.primary').isDisabled(), true, 'Send is disabled when ancestry_invalid is true')
     await context.close()
   }
 

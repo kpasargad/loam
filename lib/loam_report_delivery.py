@@ -284,6 +284,7 @@ def status_for_card(ident, topic=None):
     if is_pr:
         import loam_pr_contribution as prc  # noqa: PLC0415
         moved_msg = prc.branch_moved_reason(report)
+        ancestry_msg = prc.ancestry_problem_reason(report)
         repo_changed = cur_repo != report.get("repo")
         live_login = _local_github_login()
         draft_login = report.get("account")
@@ -326,6 +327,8 @@ def status_for_card(ident, topic=None):
             "repo_changed": repo_changed,
             "branch_moved": bool(moved_msg),
             "branch_moved_reason": moved_msg,
+            "ancestry_invalid": bool(ancestry_msg),
+            "ancestry_invalid_reason": ancestry_msg,
             "github_connected": draft_connected,
             "github_now_connected": bool(live_login),
             "github_now_login": live_login,

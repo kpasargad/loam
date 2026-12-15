@@ -133,8 +133,30 @@ def pr_url(repository: str, number: int) -> str:
     return f"https://github.com/{repository}/pull/{int(number)}"
 
 
+def _effective_remote_base() -> str:
+    if REMOTE_BASE != "https://github.com":
+        return REMOTE_BASE.rstrip("/")
+    cfg = lc.get("feedback.remote_base")
+    if cfg:
+        val = str(cfg).strip().rstrip("/")
+        if val.startswith(("http://", "https://")):
+            parsed = urllib.parse.urlsplit(val)
+            if (not parsed.hostname or parsed.username or parsed.password
+                    or parsed.query or parsed.fragment
+                    or not (parsed.scheme == "https" or (
+                        parsed.scheme == "http"
+                        and parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+                    ))):
+                raise ValueError("feedback.remote_base needs an HTTPS URL (HTTP is allowed on loopback)")
+            return val
+        if val.startswith("/") and not any(ch in val for ch in ("\n", "\r", "\0")):
+            return val
+        raise ValueError("feedback.remote_base must be an HTTPS URL or an absolute directory path")
+    return REMOTE_BASE.rstrip("/")
+
+
 def remote_url_for(full_name: str) -> str:
-    base = REMOTE_BASE.rstrip("/")
+    base = _effective_remote_base()
     if base.startswith(("http://", "https://")):
         return f"{base}/{full_name}.git"
     return str(Path(base) / f"{full_name}.git")
@@ -193,7 +215,17 @@ def _git_env_for_remote(url: str, token: str) -> dict[str, str]:
     if url.startswith(("http://", "https://")):
         loam_offline.guard_url(url, f"git remote {url.split('?')[0]}")
         if url.startswith("https://github.com/"):
-            return gh.git_token_env(token)
+            if token:
+                return gh.git_token_env(token)
+            env = {k: v for k, v in os.environ.items()
+                   if not k.startswith(("GIT_CONFIG", "GIT_SSH")) and k != "LOAM_GIT_REPO"}
+            env.update({
+                "GIT_TERMINAL_PROMPT": "0",
+                "GIT_CONFIG_COUNT": "1",
+                "GIT_CONFIG_KEY_0": "credential.helper",
+                "GIT_CONFIG_VALUE_0": "",
+            })
+            return env
         # Non-github HTTP loopback in tests
         env = {k: v for k, v in os.environ.items()
                if not k.startswith(("GIT_CONFIG", "GIT_SSH")) and k != "LOAM_GIT_REPO"}
@@ -597,55 +629,244 @@ def _parse_commit_specs(repo: Path, specs: list[str] | None, base_sha: str | Non
     return commits
 
 
-def resolve_base(repo: Path, *, explicit_base: str | None = None,
-                 first_commit: str | None = None) -> tuple[str, str]:
-    """Choose ``(base_sha, base_label)`` for a clean upstream PR branch.
+def upstream_target_ref(repository: str, base_branch: str) -> str:
+    return f"refs/loam/upstream/{repository}/{base_branch}"
 
-    On a release install, the newest release tag that is an ancestor of the
-    selected commit's parent (normally the running release) is chosen: it is
-    always an ancestor of upstream ``main``, matches what the owner ran and
-    tested, works offline, and spares contributors from chasing ``main``
-    (maintainers rebase accepted work on merge). When ``origin/main`` exists
-    strictly ahead of that tag and is an ancestor of the selected commit's
-    parent (e.g. a checkout tracking ``main``), ``origin/main`` is used so
-    intervening unreleased commits are not pulled in.
+
+def cached_upstream_sha(bare: Path, repository: str, base_branch: str) -> str | None:
+    if not repository or not base_branch:
+        return None
+    ref = upstream_target_ref(repository, base_branch)
+    res = _git(bare, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", check=False)
+    return res.stdout.strip() if res.returncode == 0 and res.stdout.strip() else None
+
+
+def fetch_upstream_target(bare: Path, repository: str, base_branch: str) -> str:
+    """Fetch ``refs/heads/<base_branch>`` directly from ``repository`` (never
+    the install's ``origin``) into ``prs.git`` and return its commit SHA."""
+    url = remote_url_for(repository)
+    ref = upstream_target_ref(repository, base_branch)
+    res = _git(
+        bare, "fetch", "--quiet", "--no-tags", "--force",
+        url, f"+refs/heads/{base_branch}:{ref}",
+        check=False, env=_git_env_for_remote(url, ""), timeout=180,
+    )
+    if res.returncode != 0 and url.startswith("https://github.com/"):
+        tok = ""
+        try:
+            tok = gh.user_token(org=None)
+        except (gh.IntegrationError, OSError, ValueError):
+            tok = ""
+        if tok:
+            res2 = _git(
+                bare, "fetch", "--quiet", "--no-tags", "--force",
+                url, f"+refs/heads/{base_branch}:{ref}",
+                check=False, env=_git_env_for_remote(url, tok), timeout=180,
+            )
+            if res2.returncode == 0:
+                res = res2
+    if res.returncode != 0:
+        err = (res.stderr or res.stdout).strip()[:300]
+        raise ContributionError(
+            f"could not fetch {repository}:{base_branch} to verify upstream ancestry: {err}",
+            code="upstream_unreachable",
+        )
+    return _git(bare, "rev-parse", "--verify", f"{ref}^{{commit}}").stdout.strip()
+
+
+def _is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:
+    if not ancestor or not descendant:
+        return False
+    return _git(
+        repo, "merge-base", "--is-ancestor", ancestor, descendant, check=False
+    ).returncode == 0
+
+
+def github_compare(bare: Path, upstream_sha: str, tip_sha: str) -> tuple[list[str], list[str]]:
+    """Return ``(commit_shas, changed_files)`` exactly as GitHub computes a PR
+    comparing ``upstream_sha`` (base) against ``tip_sha`` (head)."""
+    shas = [
+        ln.strip()
+        for ln in _git(bare, "rev-list", "--reverse", f"{upstream_sha}..{tip_sha}").stdout.splitlines()
+        if ln.strip()
+    ]
+    mb = _git(bare, "merge-base", upstream_sha, tip_sha, check=False).stdout.strip()
+    if mb:
+        files = [
+            ln for ln in _git(bare, "diff", "--name-only", mb, tip_sha).stdout.splitlines()
+            if ln.strip()
+        ]
+    else:
+        files = [
+            ln for ln in _git(bare, "ls-tree", "-r", "--name-only", tip_sha).stdout.splitlines()
+            if ln.strip()
+        ]
+    return shas, files
+
+
+def verify_upstream_ancestry(
+    bare: Path,
+    upstream_sha: str,
+    base_sha: str,
+    tip_sha: str,
+    expected_commit_shas: list[str],
+    expected_files: list[str],
+    *,
+    repository: str,
+    base_branch: str = "main",
+    updates_pr: int | None = None,
+    prior_base_sha: str | None = None,
+) -> tuple[list[str], list[str]]:
+    """Verify that ``tip_sha`` carries zero foreign local ancestry against
+    ``upstream_sha`` and that the exact commits (and, for new PRs, files)
+    GitHub will show match the selected commits. Returns ``(gh_shas, gh_files)``
+    or raises ``ContributionError(..., code='foreign_ancestry')``."""
+    gh_shas, gh_files = github_compare(bare, upstream_sha, tip_sha)
+    if updates_pr is None:
+        base_ok = _is_ancestor(bare, base_sha, upstream_sha)
+        commits_ok = gh_shas == expected_commit_shas
+        files_ok = sorted(gh_files) == sorted(expected_files)
+        if not base_ok:
+            raise ContributionError(
+                f"The base ({base_sha[:10]}) is not on {repository}:{base_branch}, so GitHub would see "
+                f"{len(gh_shas)} commit(s) and {len(gh_files)} file(s) instead of the "
+                f"{len(expected_commit_shas)} selected commit(s) ({len(expected_files)} file(s)). "
+                "Nothing was pushed. Prepare a fresh preview and show a fresh card.",
+                code="foreign_ancestry",
+                github_commits=len(gh_shas),
+                github_files=len(gh_files),
+                expected_commits=len(expected_commit_shas),
+                expected_files=len(expected_files),
+            )
+        if not commits_ok or not files_ok:
+            raise ContributionError(
+                f"GitHub would see {len(gh_shas)} commit(s) and {len(gh_files)} file(s) against "
+                f"{repository}:{base_branch}, which does not match the {len(expected_commit_shas)} "
+                f"selected commit(s) and {len(expected_files)} file(s). Nothing was pushed. "
+                "Prepare a fresh preview and show a fresh card.",
+                code="foreign_ancestry",
+                github_commits=len(gh_shas),
+                github_files=len(gh_files),
+                expected_commits=len(expected_commit_shas),
+                expected_files=len(expected_files),
+            )
+        return gh_shas, gh_files
+
+    # Updating an existing tracked PR #N: verify the PR's root base is on upstream
+    # and only the existing PR commits plus the selected follow-up commits appear.
+    if prior_base_sha and not _is_ancestor(bare, prior_base_sha, upstream_sha):
+        raise ContributionError(
+            f"Pull request #{updates_pr} was built on base {prior_base_sha[:10]}, which is not on "
+            f"{repository}:{base_branch}, so GitHub would see {len(gh_shas)} commit(s) and "
+            f"{len(gh_files)} file(s). Nothing was pushed. Close #{updates_pr} and prepare a fresh pull request.",
+            code="foreign_ancestry",
+            github_commits=len(gh_shas),
+            github_files=len(gh_files),
+        )
+    prior_gh_shas, _ = github_compare(bare, upstream_sha, base_sha)
+    if prior_base_sha:
+        expected_prior = [
+            ln.strip()
+            for ln in _git(bare, "rev-list", "--reverse", f"{prior_base_sha}..{base_sha}").stdout.splitlines()
+            if ln.strip()
+        ]
+        if prior_gh_shas != expected_prior:
+            raise ContributionError(
+                f"Pull request #{updates_pr} carries commits outside {repository}:{base_branch} "
+                f"({len(gh_shas)} total commit(s), {len(gh_files)} file(s)). Nothing was pushed. "
+                f"Close #{updates_pr} and prepare a fresh pull request.",
+                code="foreign_ancestry",
+                github_commits=len(gh_shas),
+                github_files=len(gh_files),
+            )
+    if gh_shas != prior_gh_shas + expected_commit_shas:
+        raise ContributionError(
+            f"Updating #{updates_pr} would send unexpected ancestry against {repository}:{base_branch} "
+            f"({len(gh_shas)} commit(s), {len(gh_files)} file(s)). Nothing was pushed. "
+            "Prepare a fresh preview and show a fresh card.",
+            code="foreign_ancestry",
+            github_commits=len(gh_shas),
+            github_files=len(gh_files),
+        )
+    return gh_shas, gh_files
+
+
+def _release_tag_at(repo: Path, target_sha: str, anchor: str) -> str | None:
+    for _vk, tag in _ancestor_release_tags(repo, anchor):
+        tsha = _git(repo, "rev-parse", "--verify", "--quiet", f"refs/tags/{tag}^{{commit}}", check=False).stdout.strip()
+        if tsha == target_sha:
+            return tag
+    return None
+
+
+def resolve_base(repo: Path, *, explicit_base: str | None = None,
+                 first_commit: str | None = None,
+                 anchor_rev: str | None = None,
+                 bare: Path | None = None,
+                 upstream_sha: str | None = None,
+                 repository: str = "loamhq/loam",
+                 base_branch: str = "main",
+                 tmp_refs: list[str] | None = None,
+                 tok: str = "") -> tuple[str, str]:
+    """Choose ``(base_sha, base_label)`` guaranteed to be an ancestor of the
+    real upstream target branch ``upstream_sha`` (fetched from ``repository``).
+
+    Never treats the local checkout's ``origin/main`` or ``first_commit^`` as
+    upstream: on installs whose ``origin`` is the owner's own fork or repo,
+    ``origin/main`` holds private local commits.
     """
+    if bare is None or not upstream_sha:
+        bare = prs_repo() if bare is None else bare
+        upstream_sha = fetch_upstream_target(bare, repository, base_branch)
+
+    def push_to_bare(rev: str, tag: str) -> str:
+        tname = f"{tag}-{tok or secrets.token_hex(4)}"
+        if tmp_refs is not None:
+            tmp_refs.append(f"refs/loam/tmp/{tname}")
+        return _ensure_object_in_bare(repo, bare, rev, tname)
+
     if explicit_base:
         if explicit_base.startswith("-"):
             raise ContributionError(f"invalid base ref {explicit_base!r}", code="bad_spec")
-        sha = _git(repo, "rev-parse", "--verify", f"{explicit_base}^{{commit}}").stdout.strip()
+        sha = push_to_bare(explicit_base, "expbase")
+        if not _is_ancestor(bare, sha, upstream_sha):
+            raise ContributionError(
+                f"base {explicit_base!r} ({sha[:10]}) is not on {repository}:{base_branch}; "
+                f"a pull request base must be on upstream {base_branch}. "
+                "Omit --base to use the upstream base automatically, or pass an upstream release tag or commit.",
+                code="local_base",
+            )
         return sha, explicit_base
 
-    anchor = "HEAD"
+    anchor_sha = None
     if first_commit:
         p = _git(repo, "rev-parse", "--verify", "--quiet", f"{first_commit}^", check=False)
         if p.returncode == 0 and p.stdout.strip():
-            anchor = p.stdout.strip()
+            anchor_sha = p.stdout.strip()
+    else:
+        rev = anchor_rev or "HEAD"
+        p = _git(repo, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}", check=False)
+        if p.returncode == 0 and p.stdout.strip():
+            anchor_sha = p.stdout.strip()
 
-    tags = _ancestor_release_tags(repo, anchor)
-    tag_name = tags[0][1] if tags else None
-    tag_sha = (_git(repo, "rev-parse", "--verify", f"refs/tags/{tag_name}^{{commit}}").stdout.strip()
-               if tag_name else None)
+    if anchor_sha:
+        push_to_bare(anchor_sha, "anchor")
+        mb = _git(bare, "merge-base", anchor_sha, upstream_sha, check=False).stdout.strip()
+        if mb and _is_ancestor(bare, mb, upstream_sha):
+            tag_name = _release_tag_at(repo, mb, anchor_sha)
+            if tag_name:
+                return mb, f"release {tag_name.lstrip('v')}"
+            if mb == upstream_sha:
+                return mb, f"upstream {base_branch}"
+            return mb, f"{base_branch} ({mb[:10]})"
 
-    om_check = _git(repo, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main^{commit}", check=False)
-    om_sha = om_check.stdout.strip() if om_check.returncode == 0 else None
-    if om_sha:
-        mb = _git(repo, "merge-base", anchor, om_sha, check=False).stdout.strip()
-        if mb and (not tag_sha or (
-            mb != tag_sha
-            and _git(repo, "merge-base", "--is-ancestor", tag_sha, mb, check=False).returncode == 0
-        )):
-            label = "origin/main" if mb == om_sha else f"main ({mb[:10]})"
-            return mb, label
-
-    if tag_sha and tag_name:
-        return tag_sha, f"release {tag_name.lstrip('v')}"
-
-    if first_commit and anchor != "HEAD":
-        return anchor, f"commit {anchor[:10]}"
+    if first_commit:
+        # Checkout has no shared ancestor with upstream (e.g. unrelated local history
+        # or root commit): rebuild the selected commit(s) directly onto upstream tip.
+        return upstream_sha, f"upstream {base_branch}"
 
     raise ContributionError(
-        "could not determine an upstream base (no release tag or origin/main); pass --base REF",
+        f"could not find a common ancestor with {repository}:{base_branch}; pass --commits SPEC to choose specific commits",
         code="no_base",
     )
 
@@ -1373,37 +1594,70 @@ def prepare(*, title: str = "", body: str = "",
     if not body and updates_pr is not None:
         body = f"Follow-up changes for #{updates_pr}."
 
-    source_ref = None
-    source_ref_sha = None
-    if source_branch:
-        ref = source_branch if source_branch.startswith("refs/") else f"refs/heads/{source_branch}"
-        source_ref_sha = _git(source, "rev-parse", "--verify", f"{ref}^{{commit}}").stdout.strip()
-        source_ref = ref
-        if not commits:
-            base_probe, _ = resolve_base(source, explicit_base=base)
-            commits = [f"{base_probe}..{source_ref_sha}"]
-
-    # Select commits first when explicit, else resolve base then take base..HEAD.
-    if commits:
-        selected = _parse_commit_specs(source, commits, None)
-        if prior_pr is None:
-            base_sha, base_label = resolve_base(source, explicit_base=base, first_commit=selected[0])
-        else:
-            base_sha = prior_pr.get("head_sha") or ""
-            base_label = f"PR #{updates_pr} ({base_sha[:10]})"
-    else:
-        if prior_pr is not None:
-            raise ContributionError(
-                f"pass --commits SPEC to choose the follow-up commit(s) for #{updates_pr}",
-                code="bad_spec",
-            )
-        base_sha, base_label = resolve_base(source, explicit_base=base)
-        selected = _parse_commit_specs(source, None, base_sha)
-
     bare = prs_repo()
     tok = secrets.token_hex(6)
     tmp_refs: list[str] = []
     try:
+        upstream_sha = fetch_upstream_target(bare, target_repo, base_branch)
+
+        source_ref = None
+        source_ref_sha = None
+        if source_branch:
+            ref = source_branch if source_branch.startswith("refs/") else f"refs/heads/{source_branch}"
+            source_ref_sha = _git(source, "rev-parse", "--verify", f"{ref}^{{commit}}").stdout.strip()
+            source_ref = ref
+            if not commits:
+                base_probe, _ = resolve_base(
+                    source,
+                    explicit_base=base,
+                    anchor_rev=source_ref_sha,
+                    bare=bare,
+                    upstream_sha=upstream_sha,
+                    repository=target_repo,
+                    base_branch=base_branch,
+                    tmp_refs=tmp_refs,
+                    tok=tok,
+                )
+                commits = [f"{base_probe}..{source_ref_sha}"]
+
+        prior_base_sha = (prior_pr.get("pr_base_sha") or None) if prior_pr is not None else None
+
+        # Select commits first when explicit, else resolve base then take base..HEAD.
+        if commits:
+            selected = _parse_commit_specs(source, commits, None)
+            if prior_pr is None:
+                base_sha, base_label = resolve_base(
+                    source,
+                    explicit_base=base,
+                    first_commit=selected[0],
+                    bare=bare,
+                    upstream_sha=upstream_sha,
+                    repository=target_repo,
+                    base_branch=base_branch,
+                    tmp_refs=tmp_refs,
+                    tok=tok,
+                )
+            else:
+                base_sha = prior_pr.get("head_sha") or ""
+                base_label = f"PR #{updates_pr} ({base_sha[:10]})"
+        else:
+            if prior_pr is not None:
+                raise ContributionError(
+                    f"pass --commits SPEC to choose the follow-up commit(s) for #{updates_pr}",
+                    code="bad_spec",
+                )
+            base_sha, base_label = resolve_base(
+                source,
+                explicit_base=base,
+                bare=bare,
+                upstream_sha=upstream_sha,
+                repository=target_repo,
+                base_branch=base_branch,
+                tmp_refs=tmp_refs,
+                tok=tok,
+            )
+            selected = _parse_commit_specs(source, None, base_sha)
+
         # Ensure base commit is in prs.git (for updates, it may already be stored
         # in prs.git from when the PR was pushed, or fetched from the fork).
         if prior_pr is not None:
@@ -1430,7 +1684,7 @@ def prepare(*, title: str = "", body: str = "",
                 base_label = f"PR #{updates_pr} ({base_sha[:10]})"
             else:
                 base_sha = stored_sha
-        else:
+        elif _git(bare, "cat-file", "-e", f"{base_sha}^{{commit}}", check=False).returncode != 0:
             tname = f"base-{tok}"
             tmp_refs.append(f"refs/loam/tmp/{tname}")
             base_sha = _ensure_object_in_bare(source, bare, base_sha, tname)
@@ -1521,6 +1775,21 @@ def prepare(*, title: str = "", body: str = "",
             )
         diff_sha256 = hashlib.sha256(diff_text.encode("utf-8")).hexdigest()
         files, insertions, deletions = _diff_stats(bare, base_sha, head_sha)
+
+        # Verify against real upstream target branch (fetched from target_repo)
+        # that GitHub will see ONLY the selected commits and files.
+        gh_shas, gh_files = verify_upstream_ancestry(
+            bare,
+            upstream_sha,
+            base_sha,
+            head_sha,
+            [c["sha"] for c in staged_commits],
+            files,
+            repository=target_repo,
+            base_branch=base_branch,
+            updates_pr=int(updates_pr) if updates_pr is not None else None,
+            prior_base_sha=prior_base_sha,
+        )
 
         patch_ids: list[str] = []
         for uflag in ("--unified=3", "--unified=0"):
@@ -1635,6 +1904,10 @@ def prepare(*, title: str = "", body: str = "",
             "base_branch": base_branch,
             "base_sha": base_sha,
             "base_label": base_label,
+            "upstream_sha": upstream_sha,
+            "github_commits": len(gh_shas),
+            "github_files": len(gh_files),
+            "pr_root_base_sha": prior_base_sha if prior_pr is not None else base_sha,
             "head_branch": head_branch,
             "head_sha": head_sha,
             "tree_sha": tree_sha,
@@ -1705,6 +1978,73 @@ def branch_moved_reason(preview: dict) -> str | None:
     diff = _git(bare, "diff", "--no-color", "--no-ext-diff", preview["base_sha"], cur_sha).stdout
     if hashlib.sha256(diff.encode("utf-8")).hexdigest() != preview.get("diff_sha256"):
         return "The prepared diff no longer matches the preview byte-for-byte. Prepare a fresh preview and show a fresh card."
+    return None
+
+
+def ancestry_problem_reason(preview: dict) -> str | None:
+    """Local-only (no network) check for whether a saved PR preview would push
+    foreign ancestry or was saved before upstream ancestry checks existed."""
+    if not isinstance(preview, dict) or preview.get("kind") != "pr":
+        return None
+    repository = str(preview.get("repo") or "").strip()
+    base_branch = str(preview.get("base_branch") or "main").strip()
+    base_sha = str(preview.get("base_sha") or "").strip()
+    head_sha = str(preview.get("head_sha") or "").strip()
+    updates_pr = preview.get("updates_pr")
+    expected_commits = [
+        c["sha"] for c in (preview.get("commits") or [])
+        if isinstance(c, dict) and c.get("sha")
+    ]
+    expected_files = list(preview.get("files") or [])
+
+    if updates_pr is None:
+        gh_c = preview.get("github_commits")
+        gh_f = preview.get("github_files")
+        if isinstance(gh_c, int) and gh_c != len(expected_commits):
+            return (
+                f"GitHub would see {gh_c} commit(s) against {repository}:{base_branch}, "
+                f"which does not match the {len(expected_commits)} selected commit(s). "
+                "Ask your agent for a fresh card before sending."
+            )
+        if isinstance(gh_f, int) and gh_f != len(expected_files):
+            return (
+                f"GitHub would see {gh_f} file(s) against {repository}:{base_branch}, "
+                f"which does not match the {len(expected_files)} changed file(s). "
+                "Ask your agent for a fresh card before sending."
+            )
+
+    bare = prs_repo()
+    up_sha = cached_upstream_sha(bare, repository, base_branch)
+    if not up_sha:
+        saved_up = str(preview.get("upstream_sha") or "").strip()
+        if saved_up and _git(bare, "cat-file", "-e", f"{saved_up}^{{commit}}", check=False).returncode == 0:
+            up_sha = saved_up
+
+    if (up_sha and base_sha and head_sha
+            and _git(bare, "cat-file", "-e", f"{base_sha}^{{commit}}", check=False).returncode == 0
+            and _git(bare, "cat-file", "-e", f"{head_sha}^{{commit}}", check=False).returncode == 0):
+        try:
+            verify_upstream_ancestry(
+                bare,
+                up_sha,
+                base_sha,
+                head_sha,
+                expected_commits,
+                expected_files,
+                repository=repository or "loamhq/loam",
+                base_branch=base_branch,
+                updates_pr=int(updates_pr) if updates_pr is not None else None,
+                prior_base_sha=preview.get("pr_root_base_sha"),
+            )
+        except ContributionError as exc:
+            return str(exc)
+
+    if not preview.get("upstream_sha"):
+        return (
+            f"This offer was saved before upstream ancestry checks were added, so its "
+            f"commits and files against {repository or 'loamhq/loam'}:{base_branch} were "
+            "not verified. Ask your agent for a fresh card before sending."
+        )
     return None
 
 
@@ -2423,6 +2763,38 @@ def send_preview(db, preview: dict, yes: bool, *, names=None, paths=None, domain
     head_sha = preview["head_sha"]
     base_branch = preview.get("base_branch") or "main"
 
+    canonical = _tracked_pr_row(db, repository, int(updates_pr)) if updates_pr is not None else None
+    prior_base_sha = (
+        (preview.get("pr_root_base_sha") or (canonical.get("pr_base_sha") if canonical else None))
+        if updates_pr is not None else None
+    )
+
+    # Fetch the real upstream target branch right before signing and verify the
+    # staged preview carries zero foreign ancestry (catches pre-fix drafts too).
+    upstream_sha = fetch_upstream_target(bare, repository, base_branch)
+    staged_expected = [
+        c["sha"] for c in (preview.get("commits") or [])
+        if isinstance(c, dict) and c.get("sha")
+    ]
+    verify_upstream_ancestry(
+        bare,
+        upstream_sha,
+        base_sha,
+        head_sha,
+        staged_expected,
+        list(preview.get("files") or []),
+        repository=repository,
+        base_branch=base_branch,
+        updates_pr=int(updates_pr) if updates_pr is not None else None,
+        prior_base_sha=prior_base_sha,
+    )
+    if not preview.get("upstream_sha"):
+        raise ContributionError(
+            "This preview was saved before upstream ancestry verification was added. "
+            "Prepare a fresh preview and show a fresh card before sending.",
+            code="foreign_ancestry",
+        )
+
     # Re-verify scrub before pushing (defense in depth).
     findings = scan_commits(bare, base_sha, head_sha, names=names, paths=paths, domain=domain)
     if findings:
@@ -2457,7 +2829,6 @@ def send_preview(db, preview: dict, yes: bool, *, names=None, paths=None, domain
     )
 
     if updates_pr is not None:
-        canonical = _tracked_pr_row(db, repository, int(updates_pr))
         if not canonical or not canonical.get("fork_repo") or not canonical.get("head_branch"):
             raise ContributionError(
                 f"tracked pull request #{updates_pr} has no recorded fork branch",
@@ -2499,6 +2870,32 @@ def send_preview(db, preview: dict, yes: bool, *, names=None, paths=None, domain
                 f"refusing to push to default branch {base_branch}",
                 code="bad_branch",
             )
+
+    # Final pre-push gate against the signed tip: the commits GitHub will see
+    # (upstream_main..signed_sha) must match the selected commits exactly.
+    signed_shas = [
+        s.strip()
+        for s in _git(bare, "rev-list", "--reverse", f"{base_sha}..{signed_sha}").stdout.splitlines()
+        if s.strip()
+    ]
+    if len(signed_shas) != len(staged_expected):
+        raise ContributionError(
+            f"Signed commit count ({len(signed_shas)}) did not match the preview ({len(staged_expected)}); "
+            "nothing was pushed. Prepare a fresh preview and show a fresh card.",
+            code="foreign_ancestry",
+        )
+    verify_upstream_ancestry(
+        bare,
+        upstream_sha,
+        base_sha,
+        signed_sha,
+        signed_shas,
+        list(preview.get("files") or []),
+        repository=repository,
+        base_branch=base_branch,
+        updates_pr=int(updates_pr) if updates_pr is not None else None,
+        prior_base_sha=prior_base_sha,
+    )
 
     push = _git(bare, "push", "--quiet", fork_url, f"{signed_sha}:refs/heads/{head_branch}",
                 check=False, env=env, timeout=180)
@@ -3121,6 +3518,14 @@ def show_pr(preview: dict) -> str:
     if preview.get("reply"):
         lines.extend(["Review reply:", preview["reply"], ""])
     commits = preview.get("commits") or []
+    gh_c = preview.get("github_commits")
+    gh_f = preview.get("github_files")
+    if isinstance(gh_c, int) and isinstance(gh_f, int):
+        lines.append(
+            f"GitHub will see: {gh_c} {'commit' if gh_c == 1 else 'commits'}, "
+            f"{gh_f} {'file' if gh_f == 1 else 'files'} "
+            f"(against {preview['repo']}:{preview.get('base_branch', 'main')})"
+        )
     lines.append(f"Commits ({len(commits)}, no sign-off or agreement yet):")
     for c in commits:
         lines.append(f"  - {c['subject']}")

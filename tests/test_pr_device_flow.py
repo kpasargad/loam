@@ -372,6 +372,10 @@ def main() -> int:
 
         remotes = tmp / "remotes"
         remotes.mkdir()
+        upstream_bare = remotes / "loamhq" / "loam.git"
+        upstream_bare.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "init", "--quiet", "--bare", "-b", "main", str(upstream_bare)], check=True)
+        git(src, "push", "--quiet", str(upstream_bare), "refs/tags/v0.2.55^{commit}:refs/heads/main")
         fake = _FakeGitHub(remotes)
         srv = ThreadingHTTPServer(("127.0.0.1", 0), fake.make_handler(src))
         port = srv.server_address[1]

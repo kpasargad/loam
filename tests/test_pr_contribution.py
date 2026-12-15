@@ -18,6 +18,7 @@ import importlib.util
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -122,7 +123,8 @@ def main() -> int:
             f'[edge]\n'
             f'domain = "river.example.net"\n'
             f'[feedback]\n'
-            f'repo = "test/loam"\n',
+            f'repo = "test/loam"\n'
+            f'remote_base = "{tmp}/remotes"\n',
             encoding="utf-8",
         )
         os.environ["LOAM_CONFIG"] = str(cfg)
@@ -168,9 +170,12 @@ def main() -> int:
         LOGIN_BOB = "bob-dev"
         NAME_BOB = "Bob Maker"
 
-        # Fake GitHub server + bare remotes folder
+        # Fake GitHub server + bare remotes folder (including real upstream test/loam.git)
         remotes_root = tmp / "remotes"
         remotes_root.mkdir()
+        upstream_bare = remotes_root / "test" / "loam.git"
+        upstream_bare.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "clone", "-q", "--bare", str(origin), str(upstream_bare)], check=True)
 
         def ensure_bare_fork(full_name: str) -> Path:
             dest = remotes_root / f"{full_name}.git"
@@ -535,9 +540,13 @@ def main() -> int:
                   st_open["agreement_id"] == "CLA-1.0"
                   and st_open["agreement_version"] == "1.0"
                   and st_open["agreement_changed"] is False
+                  and st_open["ancestry_invalid"] is False
+                  and pr1["upstream_sha"] == base_tag_sha
+                  and pr1["github_commits"] == 1
+                  and pr1["github_files"] == 1
                   and st_open["agreement_url"].endswith("/blob/main/CLA.md")
                   and bool(st_open.get("agreement_text")),
-                  repr({k: st_open.get(k) for k in ("agreement_id", "agreement_version", "agreement_changed", "agreement_url")}))
+                  repr({k: st_open.get(k) for k in ("agreement_id", "agreement_version", "agreement_changed", "ancestry_invalid", "agreement_url")}))
             # Stale pre-CLA (0.2.54-style) saved draft is flagged and refused at Send
             stale_draft = {k: v for k, v in pr1.items() if not k.startswith("agreement")}
             stale_draft["id"] = "0254deadbeef0001"
@@ -1222,6 +1231,302 @@ def main() -> int:
             check("CLI `loam report track ID PR_URL` records pull request #77",
                   cli_track.returncode == 0 and cli_track.stdout.strip() == "https://github.com/test/loam/pull/77",
                   cli_track.stderr)
+
+            # ---------------------------------------------------------------
+            # 12b. Upstream ancestry protection (loamhq/loam#38) via real CLI
+            # ---------------------------------------------------------------
+            # A. Install whose `origin/main` carries local private commits (owner's own fork/repo).
+            dirty_origin = tmp / "dirty-origin.git"
+            subprocess.run(["git", "clone", "-q", "--bare", str(origin), str(dirty_origin)], check=True)
+            dirty_co = tmp / "dirty-checkout"
+            subprocess.run(["git", "clone", "-q", str(dirty_origin), str(dirty_co)], check=True)
+            for idx in range(1, 13):
+                (dirty_co / f"private_local_{idx}.py").write_text(f"LOCAL_{idx} = {idx}\n", encoding="utf-8")
+                git(dirty_co, "add", f"private_local_{idx}.py")
+                git(dirty_co, "commit", "-qm", f"Private local commit {idx}")
+            local_parent = git(dirty_co, "rev-parse", "HEAD").stdout.strip()
+            # Clean independent fix on top of those 12 local commits, all pushed to origin/main!
+            (dirty_co / "clean_fix.py").write_text("FIXED = True\n", encoding="utf-8")
+            git(dirty_co, "add", "clean_fix.py")
+            git(dirty_co, "commit", "-qm", "Clean independent fix")
+            dirty_fix = git(dirty_co, "rev-parse", "HEAD").stdout.strip()
+            # Also a commit that depends on local_parent's private file (must conflict on rebuild).
+            (dirty_co / "private_local_12.py").write_text("LOCAL_12 = 999\n", encoding="utf-8")
+            git(dirty_co, "add", "private_local_12.py")
+            git(dirty_co, "commit", "-qm", "Edit dependent on private local file")
+            dirty_conflict = git(dirty_co, "rev-parse", "HEAD").stdout.strip()
+            git(dirty_co, "push", "-q", "origin", "main")
+            check("dirty install origin/main actually carries 14 local commits not on upstream",
+                  len(git(dirty_co, "rev-list", f"{base_tag_sha}..refs/remotes/origin/main").stdout.splitlines()) == 14)
+
+            cli_dirty = subprocess.run(
+                [str(AGENTS / "bin" / "loam"), "report", "pr",
+                 "--title", "Clean fix from dirty origin install",
+                 "--body", "Must ignore origin/main local commits and base on upstream main.",
+                 "--commits", dirty_fix,
+                 "--repo-dir", str(dirty_co),
+                 "--json"],
+                env=cli_env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30,
+            )
+            check("real `loam report pr` on install with local origin/main exits 0",
+                  cli_dirty.returncode == 0, cli_dirty.stderr)
+            dirty_preview = json.loads(cli_dirty.stdout)
+            check("dirty-origin PR rebuilds onto real upstream base with exact 1-commit/1-file GitHub count",
+                  dirty_preview["base_sha"] == base_tag_sha
+                  and dirty_preview["upstream_sha"] == base_tag_sha
+                  and dirty_preview["github_commits"] == 1
+                  and dirty_preview["github_files"] == 1
+                  and dirty_preview["files"] == ["clean_fix.py"]
+                  and "private_local_" not in dirty_preview["diff"],
+                  repr({k: dirty_preview.get(k) for k in ("base_sha", "base_label", "github_commits", "github_files", "files")}))
+            # Update saved preview's github_connected using live connected identity (CLI subprocess ran offline)
+            # OR run via bin/loam-report main() connected to FakeGH so Send exercises the full push!
+            lr_loader = importlib.machinery.SourceFileLoader("loam_report_cli_test", str(AGENTS / "bin" / "loam-report"))
+            lr_spec = importlib.util.spec_from_loader("loam_report_cli_test", lr_loader)
+            lr_mod = importlib.util.module_from_spec(lr_spec)
+            lr_loader.exec_module(lr_mod)
+
+            def run_report_cli(*cli_args: str) -> tuple[int, str, str]:
+                import io
+                out_buf, err_buf = io.StringIO(), io.StringIO()
+                old_out, old_err = sys.stdout, sys.stderr
+                try:
+                    sys.stdout, sys.stderr = out_buf, err_buf
+                    try:
+                        rc = lr_mod.main(list(cli_args))
+                    except (ValueError, OSError, sqlite3.Error) as exc:
+                        print(f"loam report: {exc}", file=err_buf)
+                        rc = 2
+                finally:
+                    sys.stdout, sys.stderr = old_out, old_err
+                return rc, out_buf.getvalue(), err_buf.getvalue()
+
+            FakeGH.pull_status = 201
+            rc_d, out_d, err_d = run_report_cli(
+                "pr", "--title", "Clean fix from dirty origin (push proof)",
+                "--body", "Proves only the selected commit reaches the fork push.",
+                "--commits", dirty_fix, "--repo-dir", str(dirty_co), "--json",
+            )
+            check("connected `loam report pr` on dirty origin prepares cleanly", rc_d == 0, err_d)
+            dirty_conn = json.loads(out_d)
+            rc_ds, out_ds, err_ds = run_report_cli("send", dirty_conn["id"], "--yes", "--json")
+            check("`loam report send --yes` on dirty origin succeeds", rc_ds == 0, err_ds)
+            dirty_sent = json.loads(out_ds)
+            pushed_dirty_commits = git(
+                fork_bare, "rev-list", f"{base_tag_sha}..refs/heads/{dirty_sent['head_branch']}"
+            ).stdout.splitlines()
+            pushed_dirty_files = git(
+                fork_bare, "diff", "--name-only", base_tag_sha, f"refs/heads/{dirty_sent['head_branch']}"
+            ).stdout.splitlines()
+            check("dirty-origin push carries ONLY 1 commit and 1 file against upstream main (0 local history)",
+                  len(pushed_dirty_commits) == 1 and pushed_dirty_files == ["clean_fix.py"],
+                  repr((pushed_dirty_commits, pushed_dirty_files)))
+
+            # Conflicting commit that depends on local history refuses cleanly with plain reason
+            cli_conf = subprocess.run(
+                [str(AGENTS / "bin" / "loam"), "report", "pr",
+                 "--title", "Dependent commit",
+                 "--body", "Touches local-only file.",
+                 "--commits", dirty_conflict,
+                 "--repo-dir", str(dirty_co),
+                 "--json"],
+                env=cli_env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30,
+            )
+            check("real `loam report pr` refuses commit that conflicts against upstream base",
+                  cli_conf.returncode == 2 and "did not apply cleanly" in cli_conf.stderr,
+                  repr((cli_conf.returncode, cli_conf.stderr)))
+
+            # B1. Install with NO release tag and NO upstream ref (shared untagged ancestor).
+            notag_co = tmp / "notag-checkout"
+            subprocess.run(["git", "clone", "-q", str(origin), str(notag_co)], check=True)
+            git(notag_co, "tag", "-d", "0.1.0")
+            git(notag_co, "remote", "remove", "origin")
+            (notag_co / "local_secret_a.py").write_text("SECRET_A = 1\n", encoding="utf-8")
+            git(notag_co, "add", "local_secret_a.py")
+            git(notag_co, "commit", "-qm", "Local untagged commit 1")
+            (notag_co / "local_secret_b.py").write_text("SECRET_B = 2\n", encoding="utf-8")
+            git(notag_co, "add", "local_secret_b.py")
+            git(notag_co, "commit", "-qm", "Local untagged commit 2")
+            (notag_co / "notag_fix.py").write_text("NOTAG_FIX = True\n", encoding="utf-8")
+            git(notag_co, "add", "notag_fix.py")
+            git(notag_co, "commit", "-qm", "Clean fix with no tags or remotes")
+            notag_fix = git(notag_co, "rev-parse", "HEAD").stdout.strip()
+
+            cli_notag = subprocess.run(
+                [str(AGENTS / "bin" / "loam"), "report", "pr",
+                 "--title", "Fix from no-tag no-remote install",
+                 "--body", "Must still base on upstream main and exclude local commits.",
+                 "--commits", notag_fix,
+                 "--repo-dir", str(notag_co),
+                 "--json"],
+                env=cli_env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30,
+            )
+            check("real `loam report pr` on install with no tag and no remote exits 0",
+                  cli_notag.returncode == 0, cli_notag.stderr)
+            notag_sub = json.loads(cli_notag.stdout)
+            check("no-tag/no-remote preview bases on upstream with 1 commit and 1 file",
+                  notag_sub["base_sha"] == base_tag_sha
+                  and notag_sub["github_commits"] == 1
+                  and notag_sub["github_files"] == 1
+                  and notag_sub["files"] == ["notag_fix.py"],
+                  repr((notag_sub.get("base_sha"), notag_sub.get("github_commits"), notag_sub.get("files"))))
+            rc_nt, out_nt, err_nt = run_report_cli(
+                "pr", "--title", "Fix from no-tag no-remote (push proof)",
+                "--body", "Push proof for no-tag no-remote checkout.",
+                "--commits", notag_fix, "--repo-dir", str(notag_co), "--json",
+            )
+            nt_conn = json.loads(out_nt)
+            rc_nts, out_nts, err_nts = run_report_cli("send", nt_conn["id"], "--yes", "--json")
+            nt_sent = json.loads(out_nts)
+            pushed_nt_commits = git(
+                fork_bare, "rev-list", f"{base_tag_sha}..refs/heads/{nt_sent['head_branch']}"
+            ).stdout.splitlines()
+            pushed_nt_files = git(
+                fork_bare, "diff", "--name-only", base_tag_sha, f"refs/heads/{nt_sent['head_branch']}"
+            ).stdout.splitlines()
+            check("no-tag/no-remote push carries ONLY 1 commit and 1 file against upstream main",
+                  rc_nt == 0 and rc_nts == 0
+                  and len(pushed_nt_commits) == 1 and pushed_nt_files == ["notag_fix.py"],
+                  repr((rc_nt, rc_nts, pushed_nt_commits, pushed_nt_files)))
+
+            # B2. Install with NO release tag, NO upstream ref, and completely unrelated root history.
+            orphan_co = tmp / "orphan-checkout"
+            subprocess.run(["git", "init", "-q", "-b", "main", str(orphan_co)], check=True)
+            (orphan_co / "unrelated_root.py").write_text("ROOT = 1\n", encoding="utf-8")
+            git(orphan_co, "add", "unrelated_root.py")
+            git(orphan_co, "commit", "-qm", "Unrelated local root")
+            (orphan_co / "orphan_fix.py").write_text("ORPHAN_FIX = True\n", encoding="utf-8")
+            git(orphan_co, "add", "orphan_fix.py")
+            git(orphan_co, "commit", "-qm", "Clean fix from unrelated root")
+            orphan_fix = git(orphan_co, "rev-parse", "HEAD").stdout.strip()
+            rc_or, out_or, err_or = run_report_cli(
+                "pr", "--title", "Fix from unrelated history",
+                "--body", "Rebuilds onto upstream main without unrelated root.",
+                "--commits", orphan_fix, "--repo-dir", str(orphan_co), "--json",
+            )
+            or_conn = json.loads(out_or)
+            rc_ors, out_ors, err_ors = run_report_cli("send", or_conn["id"], "--yes", "--json")
+            or_sent = json.loads(out_ors)
+            pushed_or_commits = git(
+                fork_bare, "rev-list", f"{base_tag_sha}..refs/heads/{or_sent['head_branch']}"
+            ).stdout.splitlines()
+            pushed_or_files = git(
+                fork_bare, "diff", "--name-only", base_tag_sha, f"refs/heads/{or_sent['head_branch']}"
+            ).stdout.splitlines()
+            check("unrelated-history push rebuilds onto upstream main with ONLY 1 commit and 1 file",
+                  rc_or == 0 and rc_ors == 0
+                  and len(pushed_or_commits) == 1 and pushed_or_files == ["orphan_fix.py"],
+                  repr((rc_or, rc_ors, err_or, err_ors, pushed_or_commits, pushed_or_files)))
+
+            # C. Explicit `--base` that is local MUST be refused (nothing staged or pushed).
+            pulls_before_local_base = len(FakeGH.pulls_opened)
+            cli_local_base = subprocess.run(
+                [str(AGENTS / "bin" / "loam"), "report", "pr",
+                 "--title", "Attempt with local --base",
+                 "--body", "Must be refused.",
+                 "--commits", dirty_fix,
+                 "--base", local_parent,
+                 "--repo-dir", str(dirty_co),
+                 "--json"],
+                env=cli_env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30,
+            )
+            check("real `loam report pr --base <local>` refuses and explains why",
+                  cli_local_base.returncode == 2
+                  and "is not on test/loam:main" in cli_local_base.stderr
+                  and len(FakeGH.pulls_opened) == pulls_before_local_base,
+                  repr((cli_local_base.returncode, cli_local_base.stderr)))
+            # Explicit `--base` that IS an ancestor of upstream succeeds.
+            cli_good_base = subprocess.run(
+                [str(AGENTS / "bin" / "loam"), "report", "pr",
+                 "--title", "Attempt with upstream --base",
+                 "--body", "Valid upstream base tag.",
+                 "--commits", dirty_fix,
+                 "--base", "0.1.0",
+                 "--repo-dir", str(dirty_co),
+                 "--json"],
+                env=cli_env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30,
+            )
+            check("real `loam report pr --base 0.1.0` (upstream ancestor) succeeds",
+                  cli_good_base.returncode == 0
+                  and json.loads(cli_good_base.stdout)["github_commits"] == 1,
+                  cli_good_base.stderr)
+
+            # D. Pre-fix drafted card that would push foreign ancestry refuses Send and asks for fresh card.
+            # Build a realistic pre-fix draft in prs.git whose base_sha is local_parent (12 local commits ahead of upstream).
+            stale_anc_id = "beef0038dead0001"
+            git(dirty_co, "push", "-q", str(bare_prs), f"{dirty_fix}:refs/loam/pr/{stale_anc_id}")
+            git(dirty_co, "push", "-q", str(bare_prs), f"{local_parent}:refs/loam/pr-base/{stale_anc_id}")
+            prefix_diff = git(bare_prs, "diff", "--no-color", "--no-ext-diff", local_parent, dirty_fix).stdout
+            prefix_tree = git(bare_prs, "rev-parse", f"{dirty_fix}^{{tree}}").stdout.strip()
+            prefix_draft = {
+                **{k: v for k, v in pr1.items() if k not in ("upstream_sha", "github_commits", "github_files", "pr_root_base_sha", "source_repo", "source_ref", "source_ref_sha")},
+                "id": stale_anc_id,
+                "title": "Pre-fix draft with local ancestry",
+                "base_sha": local_parent,
+                "base_label": "origin/main",
+                "head_sha": dirty_fix,
+                "head_branch": "prefix-foreign-ancestry",
+                "tree_sha": prefix_tree,
+                "diff": prefix_diff,
+                "diff_sha256": prc.hashlib.sha256(prefix_diff.encode("utf-8")).hexdigest(),
+                "files": ["clean_fix.py"],
+                "commits": [{"sha": dirty_fix, "source": dirty_fix, "subject": "Clean independent fix"}],
+                "source_commits": [dirty_fix],
+                "draft_ref": f"refs/loam/pr/{stale_anc_id}",
+            }
+            delivery.save(prefix_draft, topic="report:prefix-foreign")
+            st_prefix = delivery.status_for_card(stale_anc_id)
+            check("status_for_card flags pre-fix draft with foreign ancestry as ancestry_invalid",
+                  st_prefix["ancestry_invalid"] is True
+                  and "13 commit(s)" in (st_prefix.get("ancestry_invalid_reason") or "")
+                  and "fresh card" in (st_prefix.get("ancestry_invalid_reason") or "").lower(),
+                  repr((st_prefix.get("ancestry_invalid"), st_prefix.get("ancestry_invalid_reason"))))
+            # Even if cached upstream ref is absent (first boot after update), status_for_card still flags it
+            # and send_pr fetches upstream and refuses with foreign_ancestry without pushing anything.
+            git(bare_prs, "update-ref", "-d", prc.upstream_target_ref("test/loam", "main"))
+            st_prefix_uncached = delivery.status_for_card(stale_anc_id)
+            check("status_for_card still flags unverified pre-fix draft when upstream ref not cached yet",
+                  st_prefix_uncached["ancestry_invalid"] is True,
+                  repr(st_prefix_uncached.get("ancestry_invalid_reason")))
+            fork_heads_before = git(fork_bare, "for-each-ref", "refs/heads").stdout
+            try:
+                delivery.send_pr(stale_anc_id, True)
+                check("send refuses pre-fix draft with foreign ancestry", False, "did not raise")
+            except prc.ContributionError as exc:
+                check("send refuses pre-fix draft with foreign_ancestry and pushes nothing",
+                      exc.code == "foreign_ancestry"
+                      and "13 commit(s)" in str(exc)
+                      and "fresh card" in str(exc).lower()
+                      and git(fork_bare, "for-each-ref", "refs/heads").stdout == fork_heads_before,
+                      repr((exc.code, str(exc))))
+
+            # E. Pre-push check catches upstream history divergence occurring between prepare and Send.
+            rebased_pr = delivery.save(prc.prepare(
+                title="Pre-push upstream divergence check",
+                body="Base becomes non-ancestor before Send.",
+                commits=[dirty_fix],
+                branch="prepush-divergence-branch",
+                repo_dir=dirty_co,
+            ), topic="report:prepush-div")
+            # Temporarily move upstream main to an unrelated commit so base_sha is no longer an ancestor.
+            alt_up = tmp / "alt-upstream"
+            subprocess.run(["git", "init", "-q", "-b", "main", str(alt_up)], check=True)
+            (alt_up / "rewritten.txt").write_text("rewritten\n", encoding="utf-8")
+            git(alt_up, "add", "rewritten.txt")
+            git(alt_up, "commit", "-qm", "Rewritten upstream main")
+            git(alt_up, "push", "-q", "--force", str(upstream_bare), "main:refs/heads/main")
+            fork_heads_before_div = git(fork_bare, "for-each-ref", "refs/heads").stdout
+            try:
+                try:
+                    delivery.send_pr(rebased_pr["id"], True)
+                    check("pre-push gate refuses when upstream diverged after prepare", False, "did not raise")
+                except prc.ContributionError as exc:
+                    check("pre-push gate refuses with foreign_ancestry and pushes nothing",
+                          exc.code == "foreign_ancestry"
+                          and git(fork_bare, "for-each-ref", "refs/heads").stdout == fork_heads_before_div,
+                          repr((exc.code, str(exc))))
+            finally:
+                git(origin, "push", "-q", "--force", str(upstream_bare), "refs/heads/main:refs/heads/main")
 
             # ---------------------------------------------------------------
             # 13. Role text, skill, and guide updates checked
