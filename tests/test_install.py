@@ -736,8 +736,9 @@ def cases() -> int:
         unit_state["v"] = "failed"
         check("...a failed one says so", st.app_health("loam-ui"), "failed")
         asked.clear()
-        check("a container app is still asked of Docker",
-              (st.app_health("other"), ["docker", "inspect"] in asked), ("running healthy", True))
+        with patch.object(st.dep, "docker_active", return_value=True):
+            check("a container app is still asked of Docker",
+                  (st.app_health("other"), ["docker", "inspect"] in asked), ("running healthy", True))
     finally:
         st.dep.records, st.run = saved_records, saved_run
         srv.shutdown()
