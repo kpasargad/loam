@@ -29,7 +29,7 @@ export function mount(host, options = {}) {
       dictating: () => Boolean(host.fieldActivity('draft')?.active),
       audioLevel: () => host.fieldActivity('draft')?.level ?? 0,
       files: () => stored(host.state.attach), busy: () => uploading(host.state.attach) || Boolean(host.fieldActivity('draft')?.active),
-      clear: () => { clearAttachments(host.state.attach); host.growDraft() },
+      clear: () => { host.editorDraft.value = ''; clearAttachments(host.state.attach); host.growDraft() },
       restore: items => { restoreAttachments(host.state.attach, items); host.reconcileComposerUploads?.(host) }, changed: () => { host.growDraft(); host.schedule() }, dragProps: host.dragProps },
     ...options,
   })

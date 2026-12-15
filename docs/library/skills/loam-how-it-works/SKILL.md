@@ -215,6 +215,9 @@ can switch to Command or Control + Enter to send. The owner’s choice follows
 their browsers, and an agent can change it on their word with
 `settings set composer.send_key` using `enter` or `modifier`. On mobile
 browsers, Return starts a new line and the Send button sends.
+The chat composer and its expanded editor support the usual Undo and Redo
+shortcuts, including after formatting or inserting a line. Sending clears the
+draft and starts a fresh undo history.
 When the owner asks to make an agent in Hello or any other thread, Iris
 follows `loam-making-an-agent` to agree on their character, values and name
 in conversation before drafting what was agreed.

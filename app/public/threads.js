@@ -943,19 +943,19 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
   }
   function toggleMention() {
     const m = st.mention
-    let at
+    let at, text
     if (m) {
-      draft.value = draft.value.slice(0, m.start) + draft.value.slice(m.at)
+      text = draft.value.slice(0, m.start) + draft.value.slice(m.at)
       at = m.start
       st.mention = null
     } else {
       at = draft.selectionStart ?? draft.value.length
       const tag = at > 0 && !/\s$/.test(draft.value.slice(0, at)) ? ' @' : '@'
-      draft.value = draft.value.slice(0, at) + tag + draft.value.slice(at)
+      text = draft.value.slice(0, at) + tag + draft.value.slice(at)
       at += tag.length
       st.mention = { query: '', at, start: at - 1 }
     }
-    draft.focus(); draft.setSelectionRange(at)
+    draft.focus(); setMarkdown(compose.field(), text, at)
     compose.changed(); saveCompose(); redraw()
   }
   function insertMention(a) {
@@ -963,10 +963,10 @@ export function createThreads({ registry = createCoreRegistry(), linePending = (
     if (!m) return
     const prefix = m.start > 0 && !/\s$/.test(draft.value.slice(0, m.start)) ? ' ' : ''
     const tag = `${prefix}@${a.id} `
-    draft.value = draft.value.slice(0, m.start) + tag + draft.value.slice(m.at)
+    const text = draft.value.slice(0, m.start) + tag + draft.value.slice(m.at)
     // The shared field is kept across redraws. Restore its caret now: a
     // deferred rewrite can race the next keystrokes and discard/reorder them.
-    draft.focus(); draft.setSelectionRange(m.start + tag.length)
+    draft.focus(); setMarkdown(compose.field(), text, m.start + tag.length)
     st.mention = null; compose.changed(); saveCompose(); redraw()
   }
   const answering = new Set()

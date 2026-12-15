@@ -28,17 +28,14 @@ import { composing } from './keys.js'
 // side of the send — so the two halves cannot drift, and the round trip is a
 // test rather than a hope (`test/compose.test.js`).
 //
-// What is **not** provable without a browser, and is named here so it is not
-// mistaken for tested: where the caret lands after the field is rebuilt. The
-// arithmetic of it is pure and is tested (`visibleCaret`); the placing of it is
-// a `Range` on a real selection, and there is no selection in the fixture.
-
 import { mediaFrom } from './attach.js'
 
 // A line that is a bullet, and a line that is numbered. The space after the
 // mark is required: `-5` is a number a person typed, not a list.
 const BULLET = /^\s*([-*])\s+(.*)$/
 const NUMBER = /^\s*(\d+)[.)]\s+(.*)$/
+const mentionText = (md) => md.match(/(?<![\w@])@[\p{L}\p{N}_-]+/gu) ?? []
+const inlineMark = (tag) => tag === 'strong' || tag === 'b' ? '**' : tag === 'code' ? '`' : ''
 
 // ------------------------------------------------------------- reading a line
 
@@ -110,16 +107,6 @@ export function renderedText(md) {
     .join('\n')
 }
 
-// Where a caret sitting at `caret` characters into the markdown lands on the
-// screen once the markdown is drawn: the text before it, rendered, is as long
-// as the visible run before the caret. A prefix that cuts a mark in half is a
-// prefix with an unclosed mark in it, which renders as its own characters — so
-// the answer is right while a mark is still being typed as well as after.
-export function visibleCaret(md, caret) {
-  const at = Math.max(0, Math.min(Number(caret) || 0, String(md ?? '').length))
-  return renderedText(String(md ?? '').slice(0, at)).length
-}
-
 // ------------------------------------------------------------ drawing the field
 
 function tagOf(node) {
@@ -177,18 +164,28 @@ function lineNode(tag, body, paintMention) {
   return node
 }
 
+const fieldEdits = new WeakMap()
+
+// A programmatic edit (e.g. dictation or a picked mention) follows the same
+// history as typing. Merely placing the caret with the existing text is free.
+export function setMarkdown(el, md, caret = null) {
+  const text = String(md ?? '')
+  const edit = fieldEdits.get(el)
+  if (edit) edit(text, caret)
+  else drawMarkdown(el, text, caret)
+}
+
 // Draw this markdown into the field, and put the caret where the markdown says.
 // Everything already in the field goes: the field is a drawing of the string,
 // so there is nothing in it worth keeping that the string does not say.
-export function setMarkdown(el, md, caret = null) {
+function drawMarkdown(el, md, caret = null) {
   while (el.firstChild) el.removeChild(el.firstChild)
-  const text = String(md ?? '')
-  el.__mentions = (text.match(/(?<![\w@])@[\p{L}\p{N}_-]+/gu) ?? []).join('|')
+  el.__mentions = mentionText(md).join('|')
   // Empty is *empty* — no stray `<div><br></div>` — because the placeholder is
   // the stylesheet's `:empty::before` and a field holding a blank line is not
   // empty to CSS.
-  if (text !== '') for (const node of nodesFor(text, el.__paintMention)) el.appendChild(node)
-  if (caret !== null) placeCaret(el, visibleCaret(text, caret))
+  if (md !== '') for (const node of nodesFor(md, el.__paintMention)) el.appendChild(node)
+  if (caret !== null) placeCaret(el, md, caret)
 }
 
 // ------------------------------------------------------------ reading the field
@@ -212,12 +209,14 @@ export function readField(el, point = null) {
   let started = false
 
   const hit = (node) => point && point.node === node
-  const at = (node) => {
-    if (hit(node)) caret = md.length
+  const at = (node, offset = 0) => {
+    if (hit(node) && point.offset === offset) caret = md.length
   }
 
   const inlineWalk = (node) => {
+    let i = 0
     for (const child of node.childNodes ?? []) {
+      at(node, i++)
       if (child.nodeType === 3) {
         const value = String(child.nodeValue ?? '')
         if (hit(child)) caret = md.length + Math.max(0, Math.min(Number(point.offset) || 0, value.length))
@@ -231,12 +230,12 @@ export function readField(el, point = null) {
         at(child)
         continue
       }
-      const wrap = tag === 'strong' || tag === 'b' ? '**' : tag === 'code' ? '`' : ''
+      const wrap = inlineMark(tag)
       md += wrap
-      at(child)
       inlineWalk(child)
       md += wrap
     }
+    at(node, i)
   }
 
   const line = (node, marker) => {
@@ -246,11 +245,12 @@ export function readField(el, point = null) {
     }
     started = true
     md += marker
-    at(node)
     inlineWalk(node)
   }
 
+  let i = 0
   for (const child of el.childNodes ?? []) {
+    at(el, i++)
     if (child.nodeType === 3) {
       // A browser typing into an empty field often leaves the first line as a
       // bare text node rather than a block, so it is a line like any other.
@@ -271,9 +271,11 @@ export function readField(el, point = null) {
       let n = 0
       for (const item of child.childNodes ?? []) {
         if (item.nodeType !== 1) continue
+        at(child, n)
         n += 1
         line(item, tag === 'ul' ? '- ' : `${n}. `)
       }
+      at(child, n)
       continue
     }
     if (tag === 'br') {
@@ -287,6 +289,7 @@ export function readField(el, point = null) {
     }
     line(child, '')
   }
+  at(el, i)
 
   return { md, text, caret }
 }
@@ -343,9 +346,8 @@ export function insertAt(md, caret, insert) {
 
 // ------------------------------------------------------------------ the caret
 
-// The one place that asks the browser where the caret is. A browser without a
-// selection — which is every run of the test suite — answers `null`, and every
-// caller above treats that as "leave the key to the browser".
+// The one place that asks the browser where the caret is. With no selection in
+// the field it answers `null`.
 export function caretPoint(el) {
   const selection = globalThis.getSelection?.()
   const node = selection?.focusNode ?? null
@@ -359,55 +361,36 @@ function contains(el, node) {
   return false
 }
 
-// Put the caret `offset` visible characters into the field. Walked rather than
-// computed, because the only thing that knows how long a text node is is the
-// text node.
-function placeCaret(el, offset) {
+// Find the line and then walk its drawn nodes, accounting for hidden marks on
+// both sides: the end of a bold run and just after it look the same but typing
+// at those two positions must behave differently.
+function placeCaret(el, md, caret) {
   const selection = globalThis.getSelection?.()
   if (!selection || !document.createRange) return
-  let left = Math.max(0, offset)
-  let target = null
-  const walk = (node) => {
-    if (target) return
-    for (const child of node.childNodes ?? []) {
-      if (target) return
-      if (child.nodeType === 3) {
-        const length = String(child.nodeValue ?? '').length
-        if (left <= length) {
-          target = { node: child, offset: left }
-          return
-        }
-        left -= length
-        continue
-      }
-      if (child.nodeType !== 1) continue
-      const tag = tagOf(child)
-      if (tag === 'br') continue
-      const line = tag === 'li' || tag === 'div'
-      walk(child)
-      if (target) return
-      // One `\n` per line, and the newline is *between* lines, so it is spent
-      // on the way out of a line rather than on the way in.
-      const empty = child.childNodes.length === 1 && tagOf(child.firstChild) === 'br'
-      if (line && child.nextSibling) {
-        if (left <= 0) {
-          target = { node: child, offset: empty ? 0 : child.childNodes.length }
-          return
-        }
-        left -= 1
-      } else if (line && !child.nextSibling && left <= 0) {
-        target = { node: child, offset: empty ? 0 : child.childNodes.length }
-        return
-      }
+  const at = Math.max(0, Math.min(caret, md.length))
+  const before = md.slice(0, at).split('\n')
+  const lines = Array.from(el.childNodes).flatMap(node => /^(ul|ol)$/.test(tagOf(node)) ? Array.from(node.childNodes) : [node])
+  const line = lines[before.length - 1] ?? el
+  const start = at - before.at(-1).length
+  const end = md.indexOf('\n', start)
+  let left = Math.max(0, at - start - lineKind(md.slice(start, end === -1 ? md.length : end)).marker)
+  let node = line, offset = 0
+  for (const child of line.childNodes) {
+    if (tagOf(child) === 'br') break
+    const wrap = inlineMark(tagOf(child)).length
+    const text = child.nodeType === 3 ? child : child.firstChild
+    const length = text.nodeValue.length
+    if (left < wrap) break
+    if (left <= wrap + length) {
+      node = text
+      offset = left - wrap
+      break
     }
+    left -= length + 2 * wrap
+    offset += 1
   }
-  walk(el)
   const range = document.createRange()
-  if (target) range.setStart(target.node, target.offset)
-  else {
-    range.selectNodeContents(el)
-    range.collapse(false)
-  }
+  range.setStart(node, offset)
   range.collapse(true)
   selection.removeAllRanges()
   selection.addRange(range)
@@ -415,18 +398,88 @@ function placeCaret(el, offset) {
 
 // ------------------------------------------------------------------ the field
 
+const HISTORY_LIMIT = 100
+const TYPING_PAUSE_MS = 750
+
+function historyKey(event) {
+  if (event.altKey || !(event.ctrlKey || event.metaKey)) return null
+  let key = event.key?.toLowerCase()
+  // Non-Latin layouts may report a character rather than the shortcut letter.
+  if (key?.length === 1 && !/[a-z]/.test(key)) key = event.code === 'KeyZ' ? 'z' : event.code === 'KeyY' ? 'y' : key
+  if (key === 'z') return event.shiftKey ? 'historyRedo' : 'historyUndo'
+  if (key === 'y' && event.ctrlKey && !event.metaKey && !event.shiftKey) return 'historyRedo'
+  return null
+}
+
 // Turn a node into the field: the accessors the rest of the app already uses —
 // `value` is the markdown, `placeholder` is what an empty one says — and the
-// four listeners that keep the drawing in step with the string.
+// listeners that keep the drawing in step with the string.
 //
 // The accessors are the point. Nothing outside this module knows the field is
 // not a `<textarea>`: the draft is stored, restored, dictated into and sent as
 // `draft.value`, exactly as it was when it was one.
 export function richField(el, { sends = () => false, changed = () => {}, send = () => {}, files = () => {}, key = () => false } = {}) {
   let placeholder = ''
+  const undo = [], redo = []
+  function snapshot() {
+    const { md, caret } = readField(el, caretPoint(el))
+    return { md, caret }
+  }
+  let current = snapshot(), pending = null, composition = null, typing = null
+
+  function remember(before, after, word = null) {
+    current = after
+    pending = null
+    if (before.md === after.md) return
+    // Keep rapid, adjacent typing together. Space belongs to the word before
+    // it; the next word, a pause, or a moved caret starts a new undo step.
+    if (!word || !typing || word.time - typing.time > TYPING_PAUSE_MS
+        || before.caret !== typing.caret || (typing.space && !word.space)) {
+      undo.push({ before, after })
+      if (undo.length > HISTORY_LIMIT) undo.shift()
+    } else undo.at(-1).after = after
+    redo.length = 0
+    typing = word
+  }
+
+  function travel(type, beforeNative = null) {
+    const backwards = type === 'historyUndo'
+    const [from, to] = backwards ? [undo, redo] : [redo, undo]
+    const step = from.pop()
+    typing = pending = null
+    if (!step && !beforeNative) return
+    if (step) to.push(step)
+    const restore = step ? (backwards ? step.before : step.after) : beforeNative
+    drawMarkdown(el, restore.md, restore.caret ?? restore.md.length)
+    current = snapshot()
+    changed()
+  }
+
+  function edit(md, caret, before = snapshot()) {
+    if (before.caret === null && before.md === current.md) before = current
+    drawMarkdown(el, md, caret)
+    const after = snapshot()
+    if (before.md !== after.md && caret === null) after.caret = null
+    const step = undo.at(-1)
+    if (caret !== null && before.md === after.md && step?.after.md === after.md && step.after.caret === null) {
+      // Dictation can draw while the field is hidden, then place the caret
+      // when it returns. Keep that placement with the same undo step.
+      step.after = after
+    }
+    remember(before, after)
+  }
+  fieldEdits.set(el, edit)
+
   Object.defineProperty(el, 'value', {
     get: () => readField(el).md,
-    set: (md) => setMarkdown(el, md),
+    // Loads, thread switches and accepted sends are draft boundaries. Never
+    // keep the old text in undo (or redo), even for a same-value assignment.
+    set: (md) => {
+      undo.length = redo.length = 0
+      typing = pending = composition = null
+      drawMarkdown(el, String(md ?? ''))
+      current = snapshot()
+    },
     configurable: true,
   })
   Object.defineProperty(el, 'placeholder', {
@@ -448,46 +501,70 @@ export function richField(el, { sends = () => false, changed = () => {}, send = 
   // text node under the caret as it goes, and rebuilding the field mid-word
   // takes the composition away from it. So nothing is redrawn while one is in
   // flight, and the redraw happens at the end of it.
+  function finishInput(before, event, collapsed) {
+    const redraw = normalise(el)
+    const after = snapshot()
+    const data = event?.data ?? ''
+    const word = !redraw && collapsed && event?.inputType === 'insertText' && [...data].length === 1
+      && before.caret !== null && after.caret !== null
+      ? { time: event.timeStamp, caret: after.caret, space: /\s/u.test(data) } : null
+    remember(before, after, word)
+    changed()
+  }
+
   el.addEventListener('compositionstart', () => {
+    composition = snapshot()
+    typing = pending = null
     el.__composing = true
   })
   el.addEventListener('compositionend', () => {
     el.__composing = false
-    normalise(el)
+    finishInput(composition ?? current)
+    composition = null
   })
 
-  el.addEventListener('input', () => {
-    normalise(el)
-    changed()
+  el.addEventListener('blur', () => { typing = null })
+  el.addEventListener('input', (event) => {
+    if (el.__composing || event.isComposing) return
+    if (event.inputType === 'historyUndo' || event.inputType === 'historyRedo') {
+      // Some browser edit commands are not cancellable. Discard their native
+      // DOM change and travel from the state just before it instead.
+      travel(event.inputType, pending?.before ?? current)
+      return
+    }
+    finishInput(pending?.before ?? current, event, pending?.collapsed)
   })
 
   el.addEventListener('keydown', (event) => {
-    if (el.__composing || composing(event) || key(event)) return
+    if (el.__composing || composing(event)) return
+    const history = historyKey(event)
+    if (history) {
+      event.preventDefault?.()
+      travel(history)
+      return
+    }
+    if (key(event)) return
     if (sends(event)) {
       event.preventDefault?.()
       send()
       return
     }
     if (event.key === 'Enter') {
-      const point = caretPoint(el)
-      if (!point) return
-      const read = readField(el, point)
+      const read = snapshot()
       if (read.caret === null) return
       event.preventDefault?.()
       const next = event.shiftKey ? insertAt(read.md, read.caret, '\n') : enterAt(read.md, read.caret)
-      setMarkdown(el, next.md, next.caret)
+      edit(next.md, next.caret, read)
       changed()
       return
     }
     if (event.key === 'Backspace') {
-      const point = caretPoint(el)
-      if (!point) return
-      const read = readField(el, point)
+      const read = snapshot()
       if (read.caret === null) return
       const next = backspaceAt(read.md, read.caret)
       if (!next) return
       event.preventDefault?.()
-      setMarkdown(el, next.md, next.caret)
+      edit(next.md, next.caret, read)
       changed()
     }
   })
@@ -504,10 +581,9 @@ export function richField(el, { sends = () => false, changed = () => {}, send = 
     const images = mediaFrom(event.clipboardData)
     if (images.length > 0) files(images)
     if (said === '') return
-    const point = caretPoint(el)
-    const read = readField(el, point)
+    const read = snapshot()
     const next = insertAt(read.md, read.caret ?? read.md.length, said)
-    setMarkdown(el, next.md, next.caret)
+    edit(next.md, next.caret, read)
     changed()
   })
 
@@ -526,14 +602,22 @@ export function richField(el, { sends = () => false, changed = () => {}, send = 
   // send both.
   el.addEventListener('beforeinput', (event) => {
     const type = String(event.inputType ?? '')
-    if (type !== 'insertFromPaste' && type !== 'insertFromDrop') return
-    const images = mediaFrom(event.dataTransfer)
-    if (images.length === 0) return
-    // There is a file in it, so this event is the attachment and not text: the
-    // default would drop an `<img>` into the field, which is the one node in
-    // this module that would carry a `src`.
-    event.preventDefault?.()
-    files(images)
+    if (type === 'insertFromPaste' || type === 'insertFromDrop') {
+      const images = mediaFrom(event.dataTransfer)
+      if (images.length > 0) {
+        // This event is the attachment; don't let it add an <img> to the field.
+        event.preventDefault?.()
+        files(images)
+        return
+      }
+    }
+    if (el.__composing || event.isComposing || event.defaultPrevented) return
+    if ((type === 'historyUndo' || type === 'historyRedo') && event.cancelable !== false) {
+      event.preventDefault?.()
+      travel(type)
+      return
+    }
+    pending = { before: snapshot(), collapsed: globalThis.getSelection?.()?.isCollapsed !== false }
   })
 
   return el
@@ -541,21 +625,23 @@ export function richField(el, { sends = () => false, changed = () => {}, send = 
 
 // What the field does on every keystroke: read the markdown out of it, and
 // redraw it **only if the drawing and the markdown disagree** — which happens
-// exactly when a `- ` has just been typed, or a mark has just closed. Ordinary
-// typing leaves the DOM alone, and with it the caret, the undo stack and any
-// composition in flight.
+// when a list begins, a mark closes, or a mention changes. Report a formatting
+// transition so the edit that triggered it has its own undo step. Extending an
+// already-painted mention belongs with the rest of the word.
 export function normalise(el) {
-  if (el.__composing) return
+  if (el.__composing) return false
   const point = caretPoint(el)
   const read = readField(el, point)
   if (read.md === '') {
     // Emptied by hand: a browser leaves the block it was typing in behind, and
     // a field holding one empty block is not `:empty`, so the placeholder would
     // never come back.
-    if (el.firstChild) setMarkdown(el, '')
-    return
+    if (el.firstChild) drawMarkdown(el, '', read.caret)
+    return false
   }
-  const mentions = (read.md.match(/(?<![\w@])@[\p{L}\p{N}_-]+/gu) ?? []).join('|')
-  if (read.text === renderedText(read.md) && mentions === (el.__mentions ?? '')) return
-  setMarkdown(el, read.md, read.caret)
+  const mentions = mentionText(read.md)
+  const painted = el.__mentions ?? ''
+  const formatted = read.text !== renderedText(read.md)
+  if (formatted || mentions.join('|') !== painted) drawMarkdown(el, read.md, read.caret)
+  return formatted || mentions.length > (painted ? painted.split('|').length : 0)
 }

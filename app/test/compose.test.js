@@ -19,11 +19,8 @@
 //   characters in the bubble.
 //
 // What is fixture: the DOM is `test/fakedom.js` and there is no selection in
-// it, so where a caret *lands* after the field is redrawn is not proved here.
-// The arithmetic under it is — `visibleCaret` is a pure function and is tested
-// — and the placing of it is a `Range`, which wants a browser. The selection
-// below is a stub: enough to prove that a key reaches the transform and that
-// the field is redrawn, not that Android Chrome agrees.
+// it. The selection below is a stub that checks the Range requested by the
+// redraw. Real keystrokes are also checked in test/composer-undo-browser.test.js.
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -37,7 +34,6 @@ const {
   setMarkdown,
   normalise,
   renderedText,
-  visibleCaret,
   enterAt,
   backspaceAt,
   insertAt,
@@ -178,18 +174,6 @@ test('Backspace at the start of an item turns it back into text, and nowhere els
 })
 
 // ------------------------------------------------------------------ the caret
-
-test('a caret in the markdown is a caret on the screen', () => {
-  // The marks are not on the screen, so a caret past them is fewer characters
-  // in than it is in the text: `- ` is two characters and no width.
-  assert.equal(visibleCaret('- milk', 6), 4)
-  assert.equal(visibleCaret('- milk', 2), 0)
-  assert.equal(visibleCaret('**bold**', 8), 4)
-  // A mark still being typed is its own characters, so the caret is where the
-  // characters are — which is what keeps the caret still while `**bo` is typed.
-  assert.equal(visibleCaret('**bo', 4), 4)
-  assert.equal(visibleCaret('- a\n- b', 7), 3, 'the line break between two items was lost')
-})
 
 test('the field is read back with the caret in it', () => {
   const el = field('- milk\n- eggs')
@@ -454,7 +438,6 @@ test('mentions are subtle spans and preserve markdown, caret offsets and literal
   assert.equal(readField(el).md, md)
   assert.match(drawn(el), /span\.mention\("@quill"\)/)
   assert.doesNotMatch(drawn(el), /span\.mention\("@example"\)/)
-  assert.equal(visibleCaret('Hello @quill', 12), 12)
   assert.match(readField(el).md, /<script>/)
 })
 
