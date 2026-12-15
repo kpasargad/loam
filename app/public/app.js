@@ -1749,8 +1749,25 @@ pluginSettingsUI = createPluginSettings({ loader: pluginLoader, theme, host: pag
 // Files holds its own Markdown preview while a plugin that draws Markdown
 // files is still starting (plugin-loader.js, `pending`).
 files.pluginPending = (place) => pluginLoader.pending(place)
-const pluginsReady = pluginLoader.refresh()
-quickActions.refresh()
+const launchAddress = globalThis.location?.href && new URL(location.href)
+let pluginsDeferred = launchAddress?.pathname === '/' && !launchAddress.search && !launchAddress.hash
+  && !workspaceHistory.restored && !lastClassicSession
+function startPlugins() {
+  quickActions.refresh()
+  return pluginLoader.refresh()
+}
+let givePluginsFirstFrame
+const pluginsReady = pluginsDeferred ? new Promise(resolve => {
+  // A slow listing or hidden tab must not hold plugins indefinitely.
+  const deadline = setTimeout(begin, 1500)
+  function begin() {
+    if (!pluginsDeferred) return
+    clearTimeout(deadline)
+    pluginsDeferred = false
+    resolve(authExpired() ? undefined : startPlugins())
+  }
+  givePluginsFirstFrame = () => requestAnimationFrame(() => requestAnimationFrame(begin))
+}) : startPlugins()
 
 
 // ------------------------------------------------------------------- wiring
@@ -2149,7 +2166,7 @@ window.addEventListener('loam:signin', () => {
 
 // App size uses the host preference rather than the browser's own zoom.
 document.addEventListener('keydown', (event) => theme.key(event, theme.kind === 'desktop'))
-window.addEventListener('focus', () => { theme.refresh(); pluginLoader.refresh(); quickActions.refresh(); whatsNew.load({ quiet: true }); notifications.syncPresence(activeVisibleThreads()); if (state.navigator === 'files' && !page.files.st.root) page.files.loadRecent() })
+window.addEventListener('focus', () => { theme.refresh(); if (!pluginsDeferred) startPlugins(); whatsNew.load({ quiet: true }); notifications.syncPresence(activeVisibleThreads()); if (state.navigator === 'files' && !page.files.st.root) page.files.loadRecent() })
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') {
     theme.save()
@@ -2185,4 +2202,5 @@ navigator.serviceWorker?.addEventListener?.('message', (event) => {
 })
 
 // Core boot and healthy plugins progress while another package is loading.
+givePluginsFirstFrame?.()
 await pluginsReady

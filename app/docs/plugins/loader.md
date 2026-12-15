@@ -24,6 +24,12 @@ the row. Closed scopes reject late registrations. Disabling during activation
 releases handles immediately; a late completion cannot restore them. Native
 module evaluation itself cannot be forcibly cancelled.
 
+On a fresh plain Chats landing, the browser starts the plugin catalog after
+giving the first Chats frame a chance to paint. Explicit destinations and
+restored workspaces start the catalog immediately. A slow Chats load or a
+hidden tab can defer the catalog for at most 1.5 seconds. The same
+pending-place checks apply while the catalog is still unknown.
+
 List failures retain already active plugins and their last catalog. An initial
 404/405 identifies an older host and loads shipped modules from this app. On
 other initial failures, metadata/themes still fall back, but code stays off
