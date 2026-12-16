@@ -1,26 +1,27 @@
 # Contributing to Loam
 
-This guide is written for people and for the coding agents working with them.
-Before changing code, read [ARCHITECTURE.md](ARCHITECTURE.md) for the map of
-the repository and its contracts, and check
-[engineer/memory/MEMORY.md](engineer/memory/MEMORY.md) or
-[app/memory/MEMORY.md](app/memory/MEMORY.md) for deeper context.
+Thank you for wanting to make Loam better. This guide is for people and for the coding agents working with them.
 
-## What belongs here
+**Read [VISION.md](VISION.md) first.** Loam has a strong point of view, and it settles most questions before any code is written: above all, that the core is small on purpose, and that agents are given information and trusted, not handed rules.
 
-Contributions to this repository have three homes:
+## Before you write code
 
-- **The core.** Strict by design. A change belongs in the core when, without it,
-  the rest cannot exist or be trusted, or when it is how Loam changes itself:
-  bug fixes, polish, performance, and **seams** where plugins attach.
-- **A first-party plugin** (`plugins/`). Shipped with every install and built on
-  the same public plugin surface any third-party plugin uses.
-- **The library** (`docs/library/skills/`). Plain Markdown describing how agents
-  use Loam well — no code needed.
+**Could it be a plugin?** Usually, yes. Build it as one ([docs/plugins.md](docs/plugins.md)), and share it in the Market if others would want it. If a plugin cannot do it because Loam lacks a place for it to attach, that missing seam is a welcome contribution: open an issue for it.
 
-Everything else belongs in a **Market plugin** ([docs/plugins.md](docs/plugins.md)),
-which needs nobody's permission to build or share. If a plugin idea is blocked
-because a seam is missing, adding that seam is a welcome core contribution.
+**Is it already here?** Search open and closed issues, pull requests, and the code. If someone has raised it, add to their issue instead of opening another.
+
+**Issue or pull request?** Ask one question: *would Loam behave or feel any different, beyond the bug going away?*
+
+- **No:** it is a fix. Send a pull request. A crash, a typo, a failing test, something plainly broken. Making Loam faster with nothing else different is a fix too, with numbers from before and after.
+- **Yes:** open an issue first. Describe the problem rather than the solution, and wait for a yes before writing code. Finished code for a change nobody agreed to is the work most likely to be turned away, however good it is.
+
+A fix stays a fix only while it stays small in what it changes. New words on screen, a plugin contract that works differently, or a rewrite of how something works make it a *yes*, even when it starts from a bug.
+
+**A bug you can't fix** goes as an issue: what happened, and how to make it happen again on Loam as it ships, not on something changed on your own install. If you can't make it happen again yet, wait until you can.
+
+**Every provider.** A fix for one provider's bug is complete. New behaviour works on every provider, or says why it can't.
+
+**One thing at a time.** Put related small fixes in one pull request, and let it land before sending the next.
 
 ## Getting it running and running the tests
 
@@ -50,9 +51,7 @@ because a seam is missing, adding that seam is a welcome core contribution.
 
 ## The bar
 
-A working pull request is a fine proposal. Opening an issue first is welcome for
-something large, never required. Every pull request should meet the same craft
-Loam's own engineer works to:
+Every pull request meets the same craft Loam's own engineer works to:
 
 - **One purpose** per pull request.
 - **Evidence in the description:** state what must be true after the change and
@@ -126,8 +125,7 @@ Loam's own engineer works to:
    with full host access on every install — and walks any UI change on phone
    and desktop.
 3. The project owner decides whether to accept, ask for changes, or decline.
-4. **If accepted:** the maintainers rebase, resolve conflicts, test, and land
-   the change with **you kept as author**, so you do not have to chase `main`.
+4. **If accepted:** the maintainers rebase, resolve conflicts, test, and land the change with **you kept as author**, so you do not have to chase `main`. When a pull request is nearly there, we may finish the last small part ourselves rather than send it back, still with you as author.
 5. **If declined:** we tell you why, and point you to the plugin route when that
    fits better.
 

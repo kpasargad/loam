@@ -56,6 +56,18 @@ Use `loam-publishing-to-the-marketplace` for the publication preview and
 approval. On a no to a Market offer (or a verbal no to a report offer), run
 `loam report decline TOPIC`. Leave it there unless the owner reopens it.
 
+## Before anything goes to Loam
+
+Loam's makers read everything that comes in, and the owner's time is real. Before drafting:
+
+- **Read Loam's `VISION.md`,** at `<paths.root>/VISION.md` (`paths.root` in `/etc/loam/loam.toml`, usually `~/loam/VISION.md` — the copy that matches the running version). If what the owner wants runs against one of Loam's deliberate choices, tell them plainly, and offer the plugin route.
+- **Could a plugin do it?** Then it can be the owner's today (`loam-building-a-plugin`), and in the Market if others would want it. That beats waiting on anyone's release.
+- **Search Loam's open and closed issues and pull requests** for the same thing. If it is there, add to it instead of opening another.
+- **A fix for something plainly broken goes as a fix.** If Loam would behave or feel different beyond the bug going away, it goes as an issue first: describe the problem, and wait for the makers' yes before writing any code for it. Loam's `CONTRIBUTING.md` says where the line falls.
+- **A bug without a fix** goes only once it can be made to happen again, on Loam as it ships rather than on something changed on this install.
+- **One at a time.** Put related fixes together, and do not send more while earlier ones wait for an answer.
+- **The simplest way to send a fix** is inside a report (`loam report bug --patch`): no GitHub account needed. It reaches the makers with the owner's name taken out, like every report. If the owner wants their name on the change, a pull request from their own GitHub account does that.
+
 ## Write it up
 
 **A bug.** Cause it again if you can, then collect what you did, what you
