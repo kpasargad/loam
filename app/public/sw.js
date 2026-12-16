@@ -1,46 +1,19 @@
 // Loam service worker — installability, Web Share Target relay, and Web Push.
 //
-// Only bundled, content-versioned styles and fonts are cached. Documents,
-// thread data and plugin assets always follow the network. POST /_share still
-// relays Android WebAPK payloads to the matching enabled plugins.
+// Deliberately no page/asset cache: this page is a window onto a session that
+// runs on the host, and a stale shell serving a stale transcript would be worse
+// than no page at all. Only POST /_share is intercepted so Android WebAPK share
+// payloads (which can arrive with Origin: null) are relayed via same-origin
+// fetch to the matching enabled plugin(s).
 
-const SW_VERSION = 'loam-sw-4'
-const stylePrefix = typeof LOAM_STYLE_PREFIX === 'undefined' ? null : LOAM_STYLE_PREFIX
-const STYLE_CACHE = 'loam-styles:'
+const SW_VERSION = 'loam-sw-3'
 const SHARE_ACTION = '/_share'
 const SHARE_DB_NAME = 'loam-share-v1'
 const SHARE_DB_STORE = 'pending'
 const SHARE_TTL_MS = 15 * 60 * 1000
 
 self.addEventListener('install', () => self.skipWaiting())
-self.addEventListener('activate', (event) => event.waitUntil((async () => {
-  if (stylePrefix) {
-    try {
-      const old = (await caches.keys()).filter(name => name.startsWith(STYLE_CACHE) && name !== STYLE_CACHE + stylePrefix)
-      await Promise.all(old.slice(0, -1).map(name => caches.delete(name)))
-    } catch { /* Still claim clients for Share and Push without Cache Storage. */ }
-  }
-  await self.clients.claim()
-})()))
-
-async function versionedStyle(request, prefix) {
-  let cache
-  try {
-    const name = STYLE_CACHE + prefix
-    if (prefix === stylePrefix || (await caches.keys()).includes(name)) {
-      cache = await caches.open(name)
-      const saved = await cache.match(request)
-      if (saved) return saved
-    }
-  } catch { /* Cache Storage may be unavailable. */ }
-  const response = await fetch(request)
-  const type = new URL(request.url).pathname.endsWith('.css') ? 'text/css' : 'font/woff2'
-  if (prefix === stylePrefix && cache && response.status === 200 && !response.redirected &&
-      response.headers.get('cache-control')?.includes('immutable') && response.headers.get('content-type')?.startsWith(type)) {
-    try { await cache.put(request, response.clone()) } catch { /* Still return the network response. */ }
-  }
-  return response
-}
+self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()))
 
 function safeSameOriginPath(value) {
   if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//')) return false
@@ -309,20 +282,15 @@ async function handleShare(request) {
 }
 
 self.addEventListener('fetch', (event) => {
-  const { request } = event
+  if (event.request.method !== 'POST') return
   let url
   try {
-    url = new URL(request.url)
+    url = new URL(event.request.url)
   } catch {
     return
   }
-  if (url.origin !== self.location.origin) return
-  if (request.method === 'POST' && url.pathname === SHARE_ACTION) {
-    event.respondWith(handleShare(request))
-  } else if (stylePrefix && request.method === 'GET' && request.mode !== 'navigate' && !url.search) {
-    const match = /^(\/static\/styles\/[a-f0-9]{64}\/)\S+\.(?:css|woff2)$/.exec(url.pathname)
-    if (match) event.respondWith(versionedStyle(request, match[1]))
-  }
+  if (url.origin !== self.location.origin || url.pathname !== SHARE_ACTION) return
+  event.respondWith(handleShare(event.request))
 })
 
 // ------------------------------------------------------------------ web push

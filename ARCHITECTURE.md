@@ -209,8 +209,8 @@ ES modules in the browser (`app/public/`), with `app/public/ui.js` (`h()` +
 `morph()`) for DOM diffing and `app/public/markdown.js` for DOM-only Markdown
 rendering (never `innerHTML` for agent replies).
 
-- `app/src/static.js` and `app/public/sw.js` — content-versioned bundled CSS
-  and fonts; only these assets are saved in the service worker's cache.
+- `app/src/style-release.js` — content-versioned bundled CSS and fonts use
+  the browser's immutable HTTP cache. The service worker does no caching.
 
 - `lib/loam_apps.py`, `lib/loam_deploy.py`, `lib/loam_autodeploy.py`,
   `lib/loam_browser_proxy.py` — Apps list, Caddy/Authelia/unit deployment

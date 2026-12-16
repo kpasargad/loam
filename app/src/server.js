@@ -20,6 +20,7 @@ import { renderCardHost, cardHostHeaders, renderCardFrame, cardFrameHeaders, car
 import { classifyCardUrl } from '../public/card-doc.js'
 import { createContent } from './content.js'
 import { fileLink } from './file-links.js'
+import { withFingerprintedStyles } from './style-release.js'
 import { createBroker, BrokerNotConfigured } from './broker.js'
 import { createStatic } from './static.js'
 import { createLog, requestId, loggedQuery } from './log.js'
@@ -64,7 +65,7 @@ export function createApp({
   publicDir = path.join(ROOT, 'public'),
   log = createLog({ level: config.logLevel }),
 } = {}) {
-  const serveStatic = createStatic(publicDir)
+  const serveStatic = withFingerprintedStyles(publicDir, createStatic(publicDir))
   appMedia ??= createAppMedia(config.appMedia, { log })
   const installation = config.installation ?? INSTALLATION_DEFAULTS
   const securityHeaders = { ...SECURITY_HEADERS, 'content-security-policy': SECURITY_HEADERS['content-security-policy'].replace("frame-src 'self' blob:", `frame-src 'self' blob: https://*.${installation.appsDomain}${config.filesContentOrigin ? ` ${config.filesContentOrigin}` : ''}`) }
