@@ -553,3 +553,18 @@ have never met.
   once via `POST /api/launches` (which silently answers `204` even on older or
   mock brokers) when the list becomes tappable or at 60 s / `pagehide`. See
   `test/launch-trace.test.js` and `loam launches`.
+- **Static revalidation and launch-burst `/v1/plugins` coalescing**
+  (`src/static.js`, `src/server.js`, `public/launch-trace.js`): `createStatic()`
+  computes a strong SHA-256 content-hash `ETag` once per `(ino, size, mtimeNs)`
+  stamp (coalescing concurrent cold hashes), keeps `Cache-Control: no-cache`,
+  and answers `304 Not Modified` via RFC 9110 §13.1.2 weak `If-None-Match`
+  comparison (matching both strong `"..."` tags and `W/"..."` tags added by
+  compressing proxies like Caddy `encode zstd gzip`). `/themes.css`,
+  `/manifest.webmanifest`, `/shipped-plugins.json`, and `/theme-fonts/<id>.css`
+  likewise revalidate with strong content-hash ETags. Concurrent `<head>` calls
+  to `/appearance-state.js`, `/themes.css`, and `/manifest.webmanifest` coalesce
+  one in-flight `GET /v1/plugins` (and `installedThemes()`) call without caching
+  past settlement. `cacheStatusOf()` in `public/launch-trace.js` classifies
+  Chromium's `deliveryType === 'cache'` + `transferSize > 0` (`~300 B` header
+  overhead, `responseStatus === 200`) as `revalidated` (`304`) rather than a
+  local cache `hit`. See `test/static.test.js` and `test/launch-trace.test.js`.

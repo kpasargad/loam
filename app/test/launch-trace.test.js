@@ -34,6 +34,7 @@ test('cacheStatusOf distinguishes browser cache hit, 304 revalidated, network mi
   assert.deepEqual(cacheStatusOf({ deliveryType: 'cache', transferSize: 0, decodedBodySize: 1200 }), { cached: true, cache: 'hit' })
   assert.deepEqual(cacheStatusOf({ transferSize: 0, decodedBodySize: 1200, encodedBodySize: 800 }), { cached: true, cache: 'hit' })
   assert.deepEqual(cacheStatusOf({ responseStatus: 304, transferSize: 220, decodedBodySize: 12000 }), { cached: false, cache: 'revalidated' })
+  assert.deepEqual(cacheStatusOf({ deliveryType: 'cache', responseStatus: 200, transferSize: 300, encodedBodySize: 12000, decodedBodySize: 12000 }), { cached: false, cache: 'revalidated' })
   assert.deepEqual(cacheStatusOf({ responseStatus: 200, transferSize: 4500, decodedBodySize: 9000 }), { cached: false, cache: 'miss' })
   assert.deepEqual(cacheStatusOf({ transferSize: 0, decodedBodySize: 0, encodedBodySize: 0 }), { cached: false, cache: 'unknown' })
 })

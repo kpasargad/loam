@@ -52,11 +52,16 @@ export function cacheStatusOf(entry) {
   const encoded = typeof entry?.encodedBodySize === 'number' ? entry.encodedBodySize : 0
   const decoded = typeof entry?.decodedBodySize === 'number' ? entry.decodedBodySize : 0
 
-  if (delivery === 'cache') return { cached: true, cache: 'hit' }
   if (status === 304) return { cached: false, cache: 'revalidated' }
+  if (delivery === 'cache') {
+    // Chromium reports 304 revalidations with deliveryType='cache', responseStatus=200,
+    // and transferSize>0 (~300 B headers) rather than transferSize=0 (pure local hit).
+    if (transfer > 0) return { cached: false, cache: 'revalidated' }
+    return { cached: true, cache: 'hit' }
+  }
   if (transfer === 0 && (decoded > 0 || encoded > 0)) return { cached: true, cache: 'hit' }
   if (transfer > 0) {
-    if (!status && encoded > 0 && transfer < encoded && transfer < 512) {
+    if (encoded > 0 && transfer < encoded && transfer <= 512) {
       return { cached: false, cache: 'revalidated' }
     }
     return { cached: false, cache: 'miss' }

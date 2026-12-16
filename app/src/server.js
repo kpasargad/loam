@@ -21,7 +21,7 @@ import { classifyCardUrl } from '../public/card-doc.js'
 import { createContent } from './content.js'
 import { fileLink } from './file-links.js'
 import { createBroker, BrokerNotConfigured } from './broker.js'
-import { createStatic } from './static.js'
+import { createStatic, matchesIfNoneMatch, strongEtag } from './static.js'
 import { createLog, requestId, loggedQuery } from './log.js'
 import { appearanceBoot } from './appearance.js'
 import { renderLoamAppCSS, appAppearanceBoot, renderLoamAppJS } from './app-page.js'
@@ -69,9 +69,26 @@ export function createApp({
   const installation = config.installation ?? INSTALLATION_DEFAULTS
   const securityHeaders = { ...SECURITY_HEADERS, 'content-security-policy': SECURITY_HEADERS['content-security-policy'].replace("frame-src 'self' blob:", `frame-src 'self' blob: https://*.${installation.appsDomain}${config.filesContentOrigin ? ` ${config.filesContentOrigin}` : ''}`) }
   const fallbackThemes = loadThemes()
-  async function installedThemes() {
+  // Single-flight coalescing for concurrent launch-burst reads of /v1/plugins
+  // (appearance-state.js, themes.css, manifest.webmanifest). Never caches past
+  // the in-flight request: each slot clears on settlement.
+  let pluginsInFlight = null
+  let themesInFlight = null
+  function clearPluginsInFlight() {
+    pluginsInFlight = null
+    themesInFlight = null
+  }
+  function fetchPlugins() {
+    if (!pluginsInFlight) {
+      const p = broker.json('GET', '/v1/plugins', undefined, { signal: AbortSignal.timeout(3000) })
+        .finally(() => { if (pluginsInFlight === p) pluginsInFlight = null })
+      pluginsInFlight = p
+    }
+    return pluginsInFlight
+  }
+  async function loadInstalledThemes() {
     try {
-      const out = await broker.json('GET', '/v1/plugins', undefined, { signal: AbortSignal.timeout(3000) })
+      const out = await fetchPlugins()
       if (out.status !== 200) return await fallbackThemes
       const body = JSON.parse(out.body)
       if (!Array.isArray(body.plugins)) return await fallbackThemes
@@ -85,13 +102,35 @@ export function createApp({
       } })
     } catch { return await fallbackThemes }
   }
+  function installedThemes() {
+    if (!themesInFlight) {
+      const p = loadInstalledThemes().finally(() => { if (themesInFlight === p) themesInFlight = null })
+      themesInFlight = p
+    }
+    return themesInFlight
+  }
   async function activeShareTargets() {
     try {
-      const out = await broker.json('GET', '/v1/plugins', undefined, { signal: AbortSignal.timeout(3000) })
+      const out = await fetchPlugins()
       if (out.status !== 200) return []
       const body = JSON.parse(out.body)
       return extractShareTargets(body.plugins)
     } catch { return [] }
+  }
+  function sendRevalidated(req, res, contentType, body) {
+    const buf = Buffer.isBuffer(body) ? body : Buffer.from(body, 'utf8')
+    const etag = strongEtag(buf)
+    if (matchesIfNoneMatch(req.headers['if-none-match'], etag)) {
+      res.writeHead(304, { etag, 'cache-control': 'no-cache' })
+      return res.end()
+    }
+    res.writeHead(200, {
+      'content-type': contentType,
+      'content-length': buf.length,
+      etag,
+      'cache-control': 'no-cache',
+    })
+    return res.end(req.method === 'HEAD' ? '' : buf)
   }
   const content = createContent({ origin: config.filesContentOrigin, broker })
   const contentHost = config.filesContentOrigin ? new URL(config.filesContentOrigin).host : null
@@ -175,8 +214,7 @@ export function createApp({
       }
 
       if (pathname === '/shipped-plugins.json' && ['GET', 'HEAD'].includes(req.method)) {
-        res.setHeader('cache-control', 'no-cache')
-        return sendJson(res, 200, { plugins: await shippedPlugins(publicDir) })
+        return sendRevalidated(req, res, 'application/json; charset=utf-8', JSON.stringify({ plugins: await shippedPlugins(publicDir) }))
       }
 
       // An installed theme's display faces (2026-11-18): its own fonts.css,
@@ -185,7 +223,6 @@ export function createApp({
       // an empty sheet, so the page can ask for any look it wears.
       const fonts = /^\/theme-fonts\/([a-z][a-z0-9-]*)\.css$/.exec(pathname)
       if (fonts && ['GET', 'HEAD'].includes(req.method)) {
-        res.setHeader('cache-control', 'no-cache')
         let css = ''
         try {
           const out = await broker.file(`/v1/plugins/${fonts[1]}/files/fonts.css`, { signal: AbortSignal.timeout(5000) })
@@ -193,12 +230,11 @@ export function createApp({
           if (out.stream) for await (const chunk of out.stream) { size += chunk.length; if (size > MAX_BODY) { out.stream.destroy(); throw new Error('too large') } chunks.push(chunk) }
           if (out.status === 200) css = themeFontsCSS(fonts[1], Buffer.concat(chunks).toString('utf8'))
         } catch { css = '' }
-        return send(res, 200, 'text/css; charset=utf-8', req.method === 'HEAD' ? '' : css)
+        return sendRevalidated(req, res, 'text/css; charset=utf-8', css)
       }
 
       if (pathname === '/themes.css' && ['GET', 'HEAD'].includes(req.method)) {
-        res.setHeader('cache-control', 'no-cache')
-        return send(res, 200, 'text/css; charset=utf-8', req.method === 'HEAD' ? '' : (await installedThemes()).css)
+        return sendRevalidated(req, res, 'text/css; charset=utf-8', (await installedThemes()).css)
       }
 
       // Stable contract for plugin apps (/x/<id>/): live theme tokens/fonts
@@ -234,8 +270,7 @@ export function createApp({
         const body = targets.length > 0
           ? JSON.stringify(mergeManifest(JSON.parse(raw), targets), null, 2) + '\n'
           : raw
-        res.writeHead(200, { 'content-type': 'application/manifest+json; charset=utf-8', 'cache-control': 'no-cache' })
-        return res.end(req.method === 'HEAD' ? '' : body)
+        return sendRevalidated(req, res, 'application/manifest+json; charset=utf-8', body)
       }
 
       if (pathname === SHARE_ACTION) {
@@ -362,7 +397,11 @@ export function createApp({
     }
     if (rest === '/plugins') {
       if (!['GET', 'POST'].includes(method)) return sendJson(res, 405, { error: 'Use GET or POST for plugins.' })
-      return await relayJson(res, method, '/v1/plugins', method === 'POST' ? await readBody(req) : undefined, { signal: AbortSignal.timeout(method === 'POST' ? 420000 : 5000) })
+      try {
+        return await relayJson(res, method, '/v1/plugins', method === 'POST' ? await readBody(req) : undefined, { signal: AbortSignal.timeout(method === 'POST' ? 420000 : 5000) })
+      } finally {
+        if (method === 'POST') clearPluginsInFlight()
+      }
     }
     if (rest === '/share-targets') {
       if (method !== 'GET') return sendJson(res, 405, { error: 'Use GET for share targets.' })
@@ -403,7 +442,11 @@ export function createApp({
     const plugin = /^\/plugins\/([^/]+)$/.exec(rest)
     if (plugin) {
       if (!['GET', 'PATCH', 'DELETE'].includes(method)) return sendJson(res, 405, { error: 'Use GET, PATCH or DELETE for a plugin.' })
-      return await relayJson(res, method, `/v1/plugins/${encodeURIComponent(dec(plugin[1]))}`, method === 'PATCH' ? await readBody(req) : undefined)
+      try {
+        return await relayJson(res, method, `/v1/plugins/${encodeURIComponent(dec(plugin[1]))}`, method === 'PATCH' ? await readBody(req) : undefined)
+      } finally {
+        if (method !== 'GET') clearPluginsInFlight()
+      }
     }
     const permission = /^\/sessions\/([^/]+)\/permissions\/([^/]+)$/.exec(rest)
     if (permission) {

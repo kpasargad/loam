@@ -1116,6 +1116,75 @@ class Server:
         self.broker = broker
         # Thread records and per-member dispatch live in loam_threads and loam_thread_engine.
         self.threads = loam_thread_engine.ThreadEngine(broker)
+        # Single-flight in-flight tasks so concurrent launch-burst reads share
+        # one off-loop build without caching past the active flight.
+        self._thread_list_inflight: dict[bool, asyncio.Task] = {}
+        self._plugins_list_inflight: asyncio.Task | None = None
+
+    def _clear_thread_list_inflight(self) -> None:
+        inflight = getattr(self, "_thread_list_inflight", None)
+        if inflight is not None:
+            inflight.clear()
+
+    def _clear_plugins_list_inflight(self) -> None:
+        self._plugins_list_inflight = None
+
+    async def _thread_listing(self, archived: bool = False) -> dict:
+        """Build the ``GET /v1/threads`` payload off the asyncio event loop,
+        coalescing concurrent requests for the same ``archived`` flag while
+        in flight (never cached past the active flight)."""
+        key = bool(archived)
+        inflight = getattr(self, "_thread_list_inflight", None)
+        if inflight is None:
+            inflight = {}
+            self._thread_list_inflight = inflight
+        task = inflight.get(key)
+        if task is None or task.done():
+            engine = self.threads
+
+            def _build_raw(running: dict[str, list[str]]):
+                threads_rec.ensure_standing()
+                rows = threads_rec.listing(running, archived=key)
+                kept = threads_rec.load_state("sessions.json")
+                agents = thread_agent_cards()
+                return rows, kept, agents
+
+            async def _run() -> dict:
+                try:
+                    running = engine.running()
+                    rows, kept, agents = await asyncio.to_thread(_build_raw, running)
+                    cur_running = engine.running()
+                    decorated = []
+                    for row in rows:
+                        live = set(cur_running.get(row["id"], ()))
+                        for member in row.get("members") or ():
+                            member["running"] = member["persona"] in live
+                            member["busy"] = member["persona"] in live
+                        decorated.append(engine.decorate(row, kept.get(row["id"]) or {}))
+                    return {"threads": decorated, "agents": agents}
+                finally:
+                    if inflight.get(key) is asyncio.current_task():
+                        inflight.pop(key, None)
+
+            task = asyncio.create_task(_run())
+            inflight[key] = task
+        return await asyncio.shield(task)
+
+    async def _plugins_listing(self) -> dict:
+        """Build ``GET /v1/plugins`` off the event loop, coalescing concurrent
+        requests while in flight (never cached past the active flight)."""
+        task = getattr(self, "_plugins_list_inflight", None)
+        if task is None or task.done():
+            async def _run() -> dict:
+                try:
+                    return await asyncio.to_thread(loam_plugins.listing)
+                finally:
+                    if getattr(self, "_plugins_list_inflight", None) is asyncio.current_task():
+                        self._clear_plugins_list_inflight()
+
+            task = asyncio.create_task(_run())
+            self._plugins_list_inflight = task
+        return await asyncio.shield(task)
 
     async def handle(self, reader: asyncio.StreamReader,
                      writer: asyncio.StreamWriter) -> None:
@@ -3837,10 +3906,8 @@ class Server:
         engine = self.threads
         if not tail:
             if method == "GET":
-                threads_rec.ensure_standing()
-                body = {"threads": engine.listing(
-                            archived=truthy(params.get("archived"))),
-                        "agents": thread_agent_cards()}
+                body = await self._thread_listing(
+                    archived=truthy(params.get("archived")))
                 writer.write(response(200, body))
                 await writer.drain()
                 return
@@ -3858,6 +3925,7 @@ class Server:
                           file=sys.stderr, flush=True)
                 if payload.get("text"):
                     engine.post_person(meta["id"], payload["text"])
+                self._clear_thread_list_inflight()
                 engine.publish_row(meta["id"])
                 writer.write(response(201, {**engine.summary(meta["id"]), "ordered_submissions": True}))
                 await writer.drain()
@@ -3887,6 +3955,8 @@ class Server:
             if method != "POST":
                 raise BrokerError(405, f"no route for {method} /v1/threads/seen")
             marked = threads_rec.mark_all_seen()
+            if marked:
+                self._clear_thread_list_inflight()
             for tid in marked:
                 try:
                     summary = engine.summary(tid)
@@ -3906,47 +3976,69 @@ class Server:
             return
         if not rest and method == "GET":
             limit = self._count(params.get("limit"), "limit") or threads_rec.PAGE
-            got = threads_rec.page(thread_id, params.get("before") or None, limit)
-            meta = got["meta"]
-            messages = got["messages"]
-            latest = got.get("latest_id")
-            first_unseen_id = got.get("first_unseen_id") if not params.get("before") else None
-            # Reading the newest page marks the whole thread seen through its
-            # highest message ID unless the caller opts out with seen=0.
-            marked = False
-            if latest and not params.get("before") \
-                    and truthy(params.get("seen", "1")):
-                marked = threads_rec.mark_seen(
-                    thread_id, latest, advance_only=True)
-            if params.get("steps") == "full":
-                messages = with_steps(thread_id, messages)
-            # Include active jobs and recently finished jobs briefed from this thread.
-            summary = engine.summary(thread_id)
+            before = params.get("before") or None
+            full_steps = params.get("steps") == "full"
+            want_seen = (not before) and truthy(params.get("seen", "1"))
+            running_for = engine.running().get(thread_id, [])
+
+            def _load_thread_detail():
+                got = threads_rec.page(thread_id, before, limit)
+                messages = got["messages"]
+                latest = got.get("latest_id")
+                first_unseen_id = got.get("first_unseen_id") if not before else None
+                # Reading the newest page marks the whole thread seen through its
+                # highest message ID unless the caller opts out with seen=0.
+                marked = False
+                if latest and want_seen:
+                    marked = threads_rec.mark_seen(
+                        thread_id, latest, advance_only=True)
+                if full_steps:
+                    messages = with_steps(thread_id, messages)
+                summary_row = threads_rec.summary(thread_id, running_for)
+                kept = threads_rec.load_state("sessions.json").get(thread_id) or {}
+                draft_reply = threads_rec.draft_reply_for(thread_id)
+                card_states = loam_cards.thread_card_states(thread_id, messages)
+                pending_cards = loam_cards.list_pending_cards(
+                    thread_id=thread_id, include_inline=False)
+                # Include active jobs and recently finished jobs briefed from this thread.
+                try:
+                    jobs = activity.thread_jobs(thread_id)
+                    jobs_error = None
+                except Exception as exc:  # noqa: BLE001 -- the thread reads without it
+                    jobs = []
+                    jobs_error = f"the engineer jobs could not be read: {exc}"
+                return (got, messages, latest, first_unseen_id, marked,
+                        summary_row, kept, draft_reply, card_states,
+                        pending_cards, jobs, jobs_error)
+
+            (got, messages, latest, first_unseen_id, marked,
+             summary_row, kept, draft_reply, card_states,
+             pending_cards, jobs, jobs_error) = await asyncio.to_thread(_load_thread_detail)
+            cur_live = set(engine.running().get(thread_id, ()))
+            for member in summary_row.get("members") or ():
+                member["running"] = member["persona"] in cur_live
+                member["busy"] = member["persona"] in cur_live
+            summary = engine.decorate(summary_row, kept)
             if marked:
+                self._clear_thread_list_inflight()
                 engine.publish_row(thread_id)
-            try:
-                summary["jobs"] = await asyncio.to_thread(
-                    activity.thread_jobs, thread_id)
-                summary["jobs_error"] = None
-            except Exception as exc:  # noqa: BLE001 -- the thread reads without it
-                summary["jobs"] = []
-                summary["jobs_error"] = f"the engineer jobs could not be read: {exc}"
+            summary["jobs"] = jobs
+            summary["jobs_error"] = jobs_error
             writer.write(response(200, {
                 "thread": summary,
                 "messages": messages, "has_more": got["has_more"],
                 "latest_id": latest,
                 "first_unseen_message_id": first_unseen_id,
                 "ordered_submissions": True,
-                "draft_reply": threads_rec.draft_reply_for(thread_id),
+                "draft_reply": draft_reply,
                 # Return all active turns in start order. Older clients read the first as turn.
                 "turn": engine.active.get(thread_id),
                 "turns": engine.live_turns(thread_id),
                 # Keep incomplete-turn markers separate from messages.
                 "marks": engine.marks_for(thread_id),
                 "pending_permissions": engine.pending(thread_id),
-                "card_states": loam_cards.thread_card_states(thread_id, messages),
-                "pending_cards": loam_cards.list_pending_cards(
-                    thread_id=thread_id, include_inline=False)}))
+                "card_states": card_states,
+                "pending_cards": pending_cards}))
             await writer.drain()
             return
         if not rest and method == "DELETE":
@@ -3962,6 +4054,7 @@ class Server:
             print(f"threads: deleted {thread_id}{f' by {by}' if by else ''}: "
                   f"{', '.join(gone['removed'])}",
                   file=sys.stderr, flush=True)
+            self._clear_thread_list_inflight()
             engine.publish_removed(thread_id)
             writer.write(response(200, {"deleted": True, **gone}))
             await writer.drain()
@@ -4090,6 +4183,7 @@ class Server:
                 if latest:
                     threads_rec.mark_seen(
                         thread_id, latest, advance_only=True)
+            self._clear_thread_list_inflight()
             summary = engine.summary(thread_id)
             engine.publish(thread_id, {"type": "thread.changed", "summary": summary})
             writer.write(response(200, summary))
@@ -4129,6 +4223,7 @@ class Server:
             print(f"threads: {new_id} opened a branch composer from {thread_id} at "
                   f"{payload.get('message')}",
                   file=sys.stderr, flush=True)
+            self._clear_thread_list_inflight()
             engine.publish_row(new_id)
             writer.write(response(201, {**engine.summary(new_id),
                                         "draft_reply": threads_rec.draft_reply_for(new_id),
@@ -4191,6 +4286,7 @@ class Server:
                                      reply_to=reply_to, submission_id=key, signature=signature,
                                      reply_thread=payload.get("reply_thread"),
                                      error_handoff=error_handoff)
+            self._clear_thread_list_inflight()
             writer.write(response(200, {"accepted": True, "message": msg}))
             await writer.drain()
             return
@@ -4206,15 +4302,19 @@ class Server:
                 body = engine.posted(thread_id, mid, by)
             except threads_rec.ThreadError as exc:
                 raise BrokerError(exc.status, str(exc))
+            self._clear_thread_list_inflight()
             writer.write(response(200, body))
             await writer.drain()
             return
         if rest == ["steps"] and method == "GET":
             # Read full recorded steps for one message or the whole thread.
-            threads_rec.read(thread_id)          # 404 for a thread that isn't
-            entries = thread_steps.read(thread_id, params.get("message") or None)
-            if params.get("message") and not entries:
-                raise BrokerError(404, f"no full record for {params['message']}")
+            msg_id = params.get("message") or None
+            def _load_steps():
+                threads_rec.read(thread_id)          # 404 for a thread that isn't
+                return thread_steps.read(thread_id, msg_id)
+            entries = await asyncio.to_thread(_load_steps)
+            if msg_id and not entries:
+                raise BrokerError(404, f"no full record for {msg_id}")
             writer.write(response(200, {"thread": thread_id,
                                         "steps": list(entries.values())}))
             await writer.drain()
@@ -4248,13 +4348,13 @@ class Server:
             return out
 
         try:
-            threads_rec.ensure_standing()
-            seen = stamps()
+            seen = await asyncio.to_thread(stamps)
+            body = await self._thread_listing(archived=archived)
             quiet = 0.0
             await self._send_event(writer, {
                 "type": "threads.snapshot",
-                "threads": engine.listing(archived=archived),
-                "agents": thread_agent_cards()})
+                "threads": body["threads"],
+                "agents": body["agents"]})
             while True:
                 try:
                     async with asyncio.timeout(2):
@@ -4266,7 +4366,7 @@ class Server:
                     await self._send_event(writer, event)
                     continue
                 quiet += 2
-                now = stamps()
+                now = await asyncio.to_thread(stamps)
                 for tid in now:
                     if now[tid] != seen.get(tid):
                         try:
@@ -5439,15 +5539,17 @@ class Server:
         try:
             if not tail:
                 if method == "GET":
-                    body = await asyncio.to_thread(loam_plugins.listing)
+                    body = await self._plugins_listing()
                 elif method == "POST":
                     by = author(payload)
                     before_standing = set(threads_rec.standing_specs())
                     body = await asyncio.to_thread(
                         loam_plugins.install,
                         {k: v for k, v in payload.items() if k != "by"}, by)
+                    self._clear_plugins_list_inflight()
                     if body.get("installed"):
                         self._sync_standing_rows(before_standing)
+                        self._clear_thread_list_inflight()
                     print(f"plugins: install {payload.get('url') or payload.get('repo')}"
                           f"{' confirmed' if payload.get('confirm') else ' (preview)'}"
                           f"{' -> ' + body['id'] if body.get('installed') else ''} by "
@@ -5474,7 +5576,9 @@ class Server:
                         except loam_plugins.PluginError:
                             was_on = None
                         body = await asyncio.to_thread(loam_plugins.set_on, pid, fields["on"], by)
+                        self._clear_plugins_list_inflight()
                         self._sync_standing_rows(before_standing)
+                        self._clear_thread_list_inflight()
                         name = (body.get("plugin") or {}).get("name") or pid
                         print(f"plugins: {pid} {'on' if fields['on'] else 'off'} by "
                               f"{by or lc.OWNER_ID}", file=sys.stderr, flush=True)
@@ -5485,13 +5589,16 @@ class Server:
                     elif "auto_update" in fields and set(fields) <= {"auto_update", "replace_changes"}:
                         body = await asyncio.to_thread(loam_plugins.set_auto_update, pid,
                                                        fields["auto_update"], fields.get("replace_changes"))
+                        self._clear_plugins_list_inflight()
                     else:
                         raise BrokerError(400, "Send `on` or `auto_update` as a boolean.")
                 elif method == "DELETE":
                     by = author(payload)
                     before_standing = set(threads_rec.standing_specs())
                     body = await asyncio.to_thread(loam_plugins.remove, pid, by)
+                    self._clear_plugins_list_inflight()
                     self._sync_standing_rows(before_standing)
+                    self._clear_thread_list_inflight()
                     print(f"plugins: removed {pid} by {by or lc.OWNER_ID}",
                           file=sys.stderr, flush=True)
                 else:
@@ -5504,6 +5611,7 @@ class Server:
                 by = author(payload)
                 body = await asyncio.to_thread(loam_plugins.restart_server,
                                                tail[0], by)
+                self._clear_plugins_list_inflight()
                 name = (body.get("plugin") or {}).get("name") or tail[0]
                 print(f"plugins: restarted {tail[0]}'s server by {by or lc.OWNER_ID}",
                       file=sys.stderr, flush=True)
@@ -5572,7 +5680,9 @@ class Server:
                             await asyncio.to_thread(contrib.set_setting, pid, key, value)
                     except contrib.ContributionError as exc:
                         raise BrokerError(400, str(exc))
+                    self._clear_plugins_list_inflight()
                     self._sync_standing_rows(before_standing)
+                    self._clear_thread_list_inflight()
                     print(f"plugins: {pid} settings {json.dumps(values, sort_keys=True)} "
                           f"by {by or lc.OWNER_ID}", file=sys.stderr, flush=True)
                     body = {"id": pid, "values": {k: contrib.get_setting(pid, k)

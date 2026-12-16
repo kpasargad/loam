@@ -4477,3 +4477,18 @@ listener for immediate notification in an open page.
   `antigravity-oauth-token` is updated in place while already connected with an
   unchanged `account.json` (sign-in, sign-out, account change, prior
   disconnected state, and `fresh=True` still probe synchronously).
+- **Off-loop + single-flight `GET /v1/threads`, `GET /v1/threads/<id>`, and
+  `GET /v1/plugins` (`bin/session-broker`):**
+  `GET /v1/threads` (and `GET /v1/threads/events`'s initial `threads.snapshot`)
+  used to run `threads_rec.ensure_standing()`, `engine.listing()`, and
+  `thread_agent_cards()` synchronously on the asyncio event loop (~650–800 ms on
+  ~250 thread records), stalling every concurrent launch-burst request behind it.
+  `_thread_listing(archived)` now runs the disk/JSON reads in `asyncio.to_thread`
+  with per-`archived` single-flight coalescing (`asyncio.shield`, cleared in
+  `finally` and on thread/plugin mutations — never cached across flights), then
+  decorates rows with live `ThreadEngine` state safely back on the event loop
+  (using lazy `getattr` so tests constructing `Server` via `object.__new__` keep
+  working). `GET /v1/threads/<id>` and `GET /v1/threads/<id>/steps` similarly
+  offload record, step, seen, card, and job reads via `asyncio.to_thread`, and
+  `GET /v1/plugins` shares a single-flight `_plugins_listing()` task. See
+  `tests/test_broker_threads_async.py`.
