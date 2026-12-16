@@ -4492,4 +4492,11 @@ listener for immediate notification in an open page.
   offload record, step, seen, card, and job reads via `asyncio.to_thread`,
   `GET /v1/plugins/<id>/settings` runs off-loop without repeating `entries_of()`
   per setting key, and `GET /v1/plugins` shares a single-flight
-  `_plugins_listing()` task. See `tests/test_broker_threads_async.py`.
+  `_plugins_listing()` task. Moving `GET /v1/threads` off-loop alone exposed
+  CPython GIL contention (stretching `threads_rec.listing()` from ~650 ms solo
+  to ~2.2 s when `/v1/plugins` and plugin file reads ran alongside it) because
+  `loam_threads.listing()` re-read `index.json`, `threads.json`,
+  `standing-threads.json`, `alias_map`, and `persona_defaults` for every row
+  (1,663 JSON parses per call). Hoisting those reads once per `listing()` call
+  (no cross-request cache) cut `listing(archived=True)` ~20× with identical
+  output. See `tests/test_broker_threads_async.py`.

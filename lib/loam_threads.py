@@ -942,9 +942,10 @@ def index() -> dict:
     return data
 
 
-def record_path(thread_id: str, *, save_index: bool = True) -> Path:
+def record_path(thread_id: str, *, save_index: bool = True,
+                _index: dict | None = None) -> Path:
     """Find the record. Read-only callers can leave index repair to the broker."""
-    name = load_state("index.json").get(thread_id)
+    name = (_index if _index is not None else load_state("index.json")).get(thread_id)
     path = VAULT / CONVERSATIONS / name if name else None
     if path is None or not path.is_file():
         name = rebuild_index(save=save_index).get(thread_id)
@@ -1009,12 +1010,17 @@ def _resolve_record(meta: dict, msgs: list[dict], aliases: dict[str, str]) -> No
                 m["reply_source"] = {**rs, "author": aliases[ra]}
 
 
-def read(thread_id: str) -> tuple[dict, list[dict], Path]:
-    import loam_agents  # noqa: PLC0415
-    path = record_path(thread_id)
+def read(thread_id: str, *, _index: dict | None = None,
+         _aliases: dict[str, str] | None = None,
+         _alias_key: tuple | None = None) -> tuple[dict, list[dict], Path]:
+    path = record_path(thread_id, _index=_index)
     st = path.stat()
-    aliases = loam_agents.alias_map(AI_LABS)
-    alias_key = tuple(sorted(aliases.items()))
+    if _aliases is None:
+        import loam_agents  # noqa: PLC0415
+        aliases = loam_agents.alias_map(AI_LABS)
+    else:
+        aliases = _aliases
+    alias_key = _alias_key if _alias_key is not None else tuple(sorted(aliases.items()))
     key = (st.st_mtime_ns, st.st_size, alias_key)
     hit = _CACHE.get(str(path))
     if hit and hit[0] == key:
@@ -2069,8 +2075,10 @@ def latest_id(msgs: list[dict]) -> str | None:
     return msgs[-1].get("id") if msgs else None
 
 
-def unread(thread_id: str, msgs: list[dict]) -> int:
-    seen = _num(load_state("threads.json").get(thread_id, {}).get("seen", "m0"))
+def unread(thread_id: str, msgs: list[dict], *,
+           _threads_state: dict | None = None) -> int:
+    state = _threads_state if _threads_state is not None else load_state("threads.json")
+    seen = _num(state.get(thread_id, {}).get("seen", "m0"))
     return sum(1 for m in msgs if _num(m.get("id")) > seen
                and counts_as_unread(m))
 
@@ -2155,24 +2163,51 @@ def _snippet(text: str, limit: int = 200) -> str:
     return "\n".join(out).strip()[:limit]
 
 
-def summary(thread_id: str, running=None) -> dict:
+def _locks_for_spec(spec: dict | None) -> list[str]:
+    if not spec:
+        return []
+    locks = [str(v) for v in (spec.get("locked") or []) if isinstance(v, str)]
+    if spec.get("pinned") == "always" and "unpin" not in locks:
+        locks.append("unpin")
+    return locks
+
+
+def summary(thread_id: str, running=None, *,
+            _index: dict | None = None,
+            _aliases: dict[str, str] | None = None,
+            _alias_key: tuple | None = None,
+            _threads_state: dict | None = None,
+            _specs: dict[str, dict] | None = None,
+            _defaults: dict[tuple[str, str | None], dict] | None = None,
+            _skip_archived: bool = False) -> dict | None:
     """Build a thread row with each member's last_spoke_at and running state. Parallel
     turns may put more than one member in the running field.
     """
-    meta, msgs, _ = read(thread_id)
+    meta, msgs, _ = read(thread_id, _index=_index, _aliases=_aliases, _alias_key=_alias_key)
+    spec = (_specs.get(meta["id"]) if _specs is not None else standing_spec(meta["id"]))
+    locks = _locks_for_spec(spec)
+    is_archived = bool(meta.get("archived")) and "archive" not in locks
+    if _skip_archived and is_archived:
+        return None
     live = {running} if isinstance(running, str) else set(running or ())
     shown = [m for m in msgs if m.get("kind") != "system"] or msgs
     last = shown[-1] if shown else None
     spoke = last_spoke(msgs)
     opening = next((m for m in msgs if is_owner(m.get("author"))), {})
     source = opening.get("reply_source")
-    draft = load_state("threads.json").get(thread_id, {})
-    spec = standing_spec(meta["id"])
-    locks = standing_locks(meta["id"])
+    state = _threads_state if _threads_state is not None else load_state("threads.json")
+    draft = state.get(thread_id, {})
     members = []
     for p in meta["members"]:
         engine_override = meta["engines"].get(p)
-        choice = persona_defaults(p, engine_override)
+        if _defaults is not None:
+            dkey = (p, engine_override)
+            choice = _defaults.get(dkey)
+            if choice is None:
+                choice = persona_defaults(p, engine_override)
+                _defaults[dkey] = choice
+        else:
+            choice = persona_defaults(p, engine_override)
         members.append({
             "persona": p,
             "engine": choice["provider"],
@@ -2192,9 +2227,9 @@ def summary(thread_id: str, running=None) -> dict:
         "members": members,
         "last": ({"author": last["author"], "text": _snippet(last["text"] or ""),
                   "at": last["at"]} if last else None),
-        "unread": unread(thread_id, msgs),
+        "unread": unread(thread_id, msgs, _threads_state=state),
         "pinned": (spec.get("pinned") == "always" if spec else False) or bool(meta.get("pinned")),
-        "archived": bool(meta.get("archived")) and "archive" not in locks,
+        "archived": is_archived,
         "locked": locks,
         "pin_first": bool(spec.get("pin_first")) if spec else False,
         "created": meta.get("created"),
@@ -2211,19 +2246,45 @@ def summary(thread_id: str, running=None) -> dict:
     }
 
 
+_DEFAULT_SUMMARY = summary
+
+
 def listing(running: dict | None = None,
             archived: bool = False) -> list[dict]:
     """Every thread's row; ``running`` maps a thread id to the member (or
     the list of members) whose turn is in flight there. Archived threads only with ``archived``
     (`?archived=1`), and then beside the rest, as the sessions list does."""
+    import loam_agents  # noqa: PLC0415
+    # Read shared state files once per call (no cross-request cache) instead of
+    # re-reading index/threads/standing/agent files for every thread row.
+    idx = index()
     specs = standing_specs()
+    fast = summary is _DEFAULT_SUMMARY
+    if fast:
+        threads_state = load_state("threads.json")
+        aliases = loam_agents.alias_map(AI_LABS)
+        alias_key = tuple(sorted(aliases.items()))
+        defaults: dict[tuple[str, str | None], dict] = {}
     rows = []
-    for thread_id in list(index()):
+    for thread_id in list(idx):
         try:
-            row = summary(thread_id, (running or {}).get(thread_id))
+            if fast:
+                row = summary(
+                    thread_id,
+                    (running or {}).get(thread_id),
+                    _index=idx,
+                    _aliases=aliases,
+                    _alias_key=alias_key,
+                    _threads_state=threads_state,
+                    _specs=specs,
+                    _defaults=defaults,
+                    _skip_archived=not archived,
+                )
+            else:
+                row = summary(thread_id, (running or {}).get(thread_id))
         except (ThreadError, OSError, KeyError):
             continue
-        if row["archived"] and not archived:
+        if row is None or (row["archived"] and not archived):
             continue
         rows.append(row)
     rows.sort(key=lambda r: (r["last"] or {}).get("at") or r.get("created") or "",
