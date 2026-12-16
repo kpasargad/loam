@@ -16,6 +16,7 @@ recovery.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import errno
 import fcntl
 import json
@@ -26,6 +27,7 @@ import signal
 import sys
 import tempfile
 import termios
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1323,6 +1325,23 @@ class Server:
             nocache = "Cache-Control: no-store\r\n"
             body = await asyncio.to_thread(usage_rec.public_status)
             writer.write(response(200, body, nocache))
+            await writer.drain()
+            return
+
+        # Browser launch timelines: stored locally in Loam's state directory
+        # (last ~200 launches, no message content) and read by `loam launches`.
+        if parts == ["v1", "launches"]:
+            import loam_launches as launches_mod  # noqa: PLC0415
+            nocache = "Cache-Control: no-store\r\n"
+            if method != "POST":
+                writer.write(response(405, {"error": "use POST to record a launch"}, nocache))
+            else:
+                try:
+                    rec = await asyncio.to_thread(launches_mod.record, payload)
+                except ValueError as exc:
+                    writer.write(response(400, {"error": str(exc)}, nocache))
+                else:
+                    writer.write(response(201, {"ok": True, "id": rec["id"]}, nocache))
             await writer.drain()
             return
 
@@ -5768,21 +5787,17 @@ class Server:
         requested persona's default when available. Disconnected providers still supply empty
         choice lists so clients can render their rows.
         """
-        # A read for each provider that has one, at most once a minute: this
-        # is a thread (the route's to_thread), and a read is a short-lived
-        # CLI process, ~1 s for Codex and ~3.5 s for Claude Code.
+        # Schedule due usage reads (background when a kept reading is already on
+        # disk; inline in parallel only for providers with no reading yet).
         self.broker.usage.on_fetch()
-        login = cfg.login_state()
-        connected, reason = provider_defaults.available("claude-code", login)
-        usage = cfg.read_usage()
         default_model = cfg.persona_model(agent)
         # Use the agent profile for its provider-specific default.
         if agent and agent in cfg.roster():
             mine = provider_defaults.agent_choice(threads_rec.provider_card(agent), "claude-code")
             if mine["provider"] == "claude-code" and mine["model"]:
                 default_model = mine["model"]
-        out = []
-        for provider in cfg.PROVIDERS:
+
+        def build_row(provider: str) -> dict:
             row = {"id": provider,
                    "name": cfg.PROVIDER_NAMES[provider],
                    "about": cfg.PROVIDER_ABOUT.get(provider),
@@ -5797,6 +5812,9 @@ class Server:
             elif provider == "opencode":
                 row.update(self.opencode_row())
             elif provider in cfg.WIRED_PROVIDERS:
+                login = cfg.login_state()
+                connected, reason = provider_defaults.available("claude-code", login)
+                usage = cfg.read_usage()
                 row["connected"] = connected
                 row["reason"] = reason
                 row["usage"] = usage
@@ -5821,8 +5839,11 @@ class Server:
             row["sign_in"] = cfg.sign_in(
                 provider, (row.get("login") or {}).get("account")
                 if row["connected"] else None)
-            out.append(row)
-        return out
+            return row
+
+        with concurrent.futures.ThreadPoolExecutor(
+                max_workers=len(cfg.PROVIDERS)) as pool:
+            return list(pool.map(build_row, cfg.PROVIDERS))
 
     @staticmethod
     def antigravity_row() -> dict:
@@ -6008,6 +6029,20 @@ async def serve(addr: str, port: int, remote_path=None) -> int:
     # Codex's model list, so the + menu has a Codex row before any Codex
     # session has run. Off the loop, and fail-soft: the cached list stays.
     asyncio.create_task(fetch_codex_models())
+    # Warm provider login/alias caches in parallel off the event loop so the
+    # first GET /v1/providers after a restart does not pay cold probe latency.
+    if os.environ.get(usage_store.OFF_ENV) != "off" and not os.environ.get("LOAM_OFFLINE"):
+        def _warm_provider_caches() -> None:
+            tasks = (cfg.alias_table, codex.status_line, agy.login_state, opencode.login_state)
+            def _one(fn):
+                try:
+                    fn()
+                except Exception:  # noqa: BLE001 - best-effort startup warm-up
+                    pass
+            with concurrent.futures.ThreadPoolExecutor(max_workers=len(tasks)) as pool:
+                list(pool.map(_one, tasks))
+        threading.Thread(target=_warm_provider_caches,
+                         name="provider-cache-warm", daemon=True).start()
     # Preserve a selected theme when its first-party package has moved to the Market.
     asyncio.create_task(keep_listed_themes())
     # Market plugins that became part of Loam (Images, 0.2.10): the copy the

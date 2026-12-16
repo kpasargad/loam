@@ -160,6 +160,7 @@ on everything but `/up`.
 | `POST /v1/uploads`, `GET /v1/uploads`, `GET/PATCH/DELETE /v1/uploads/<id>` | Resumable chunked uploads up to **10 GiB** (bounded by free disk minus safety reserve), for both thread attachments and Files. Chunks stream sequentially (`application/octet-stream` with `Upload-Offset`), check leading magic bytes on chunk 0 without unpacking archives, and finalize atomically via `link(2)` + `unlink(2)` (`lib/loam_uploads.py`). |
 | `POST /v1/attachments/from-file` | Attach an existing visible file from `vault` or `large` to a thread without downloading and re-uploading through the browser. |
 | `GET /v1/apps` | the Apps section's list: every agent site, every project's deployed container and every app plugin, each with its URL, owner, access, expiry, what it serves and whether the page may frame it → `{apps, sources}`, `Cache-Control: no-store`; **`503`** naming the record when one cannot be read; **`405`** to anything but `GET` -- "Apps" below |
+| `POST /v1/launches` | records one browser launch timeline (navigation timing, resource/API durations & cache status, UI milestones, device class, connection type; zero message content or query values) into `<state>/launches.jsonl` (last 200 launches, read by `loam launches`) → **`201`** `{ok: true, id}` |
 
 ### The classic chat routes, retired (2026-11-12)
 

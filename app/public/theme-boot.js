@@ -1,6 +1,10 @@
 // Parser-blocking: host values arrive before the stylesheet or app module.
 // Device kind follows the primary pointer, never a desktop window's width.
 ;(function () {
+  try {
+    globalThis.performance?.setResourceTimingBufferSize?.(1000)
+    globalThis.__loamBootMs = globalThis.performance?.now?.()
+  } catch {}
   var kind = globalThis.matchMedia?.('(pointer: coarse)').matches ? 'phone' : 'desktop'
   var value = globalThis.__loamAppearance?.values?.[kind] || { mode: 'system', size: 100 }
   var localSize = globalThis.LoamSize?.local(kind)

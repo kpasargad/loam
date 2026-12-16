@@ -1050,28 +1050,35 @@ def _probe() -> dict:
     }
 
 
-def _refresh() -> dict:
+_probe_lock = threading.Lock()
+
+
+def _refresh(*, force: bool = True) -> dict:
     global _login_cache
-    key = _login_key()
-    state = _probe()
-    _login_cache = (time.monotonic(), key, state)
-    return state
+    with _probe_lock:
+        key = _login_key()
+        if not force and _login_cache and _login_cache[1] == key:
+            return _login_cache[2]
+        state = _probe()
+        _login_cache = (time.monotonic(), _login_key(), state)
+        return state
 
 
 def login_state(fresh: bool = False) -> dict:
     """Probe connected backends on first read or credential change; refresh in
     background after ``LOGIN_CACHE_S`` so ``GET /v1/providers`` stays fast."""
     now = time.monotonic()
-    if fresh or not _login_cache or _login_cache[1] != _login_key():
-        return _refresh()
-    if now - _login_cache[0] >= LOGIN_CACHE_S and _refreshing.acquire(blocking=False):
+    cached = _login_cache
+    if fresh or not cached or cached[1] != _login_key():
+        return _refresh(force=fresh)
+    if now - cached[0] >= LOGIN_CACHE_S and _refreshing.acquire(blocking=False):
         def run():
             try:
-                _refresh()
+                _refresh(force=True)
             finally:
                 _refreshing.release()
         threading.Thread(target=run, name="opencode-login", daemon=True).start()
-    return _login_cache[2]
+    return cached[2]
 
 
 def connected_opencode_providers() -> list[str]:

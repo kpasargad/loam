@@ -746,6 +746,15 @@ export function createApp({
       if (method !== 'GET') return sendJson(res, 405, { error: 'Usage status is read only.' })
       return await relayJson(res, 'GET', '/v1/usage/status', undefined, { signal: AbortSignal.timeout(5000) })
     }
+    if (rest === '/launches') {
+      if (method !== 'POST') return sendJson(res, 405, { error: 'Use POST to record a launch.' })
+      const body = await readBody(req, 256 * 1024).catch(() => null)
+      if (body && typeof body === 'object') {
+        await broker.json('POST', '/v1/launches', body, { signal: AbortSignal.timeout(5000) }).catch(() => null)
+      }
+      res.writeHead(204, { 'cache-control': 'no-store' })
+      return res.end()
+    }
     if (rest === '/owner/used-controls' && method === 'POST') {
       return await relayJson(res, method, '/v1/owner/used-controls', await readBody(req))
     }

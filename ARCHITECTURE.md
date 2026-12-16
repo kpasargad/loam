@@ -42,7 +42,7 @@ Two separation rules shape the whole codebase:
 Entry points: `install.sh`, `bin/loam`, `bin/loam-install`, `bin/loam-config`,
 `bin/loam-update`, `bin/loam-status`, `bin/loam-check`, `bin/loam-claim`,
 `bin/loam-await-dns`, `bin/loam-host`, `bin/loam-data-disk`, `bin/loam-swap`,
-`bin/loam-limits`, `bin/loam-usage`, `bin/gen-units`, `bin/check-drift`,
+`bin/loam-limits`, `bin/loam-usage`, `bin/loam-launches`, `bin/gen-units`, `bin/check-drift`,
 `bin/provision`, `bin/library`, `bin/move-state`, `bin/pressure`,
 `bin/autocommit`, `bin/vault-autocommit`, `bin/ai-labs-autocommit`,
 `bin/plugins-autocommit`, `systemd/`, `docs/library/`.
@@ -60,7 +60,7 @@ Entry points: `install.sh`, `bin/loam`, `bin/loam-install`, `bin/loam-config`,
 - `lib/loam_host.py`, `lib/loam_data_disk.py`, `lib/loam_swap.py`,
   `lib/loam_storage.py`, `lib/loam_pressure.py`, `lib/loam_limits.py`,
   `lib/loam_check.py`, `lib/loam_units.py`, `lib/loam_autocommit.py`,
-  `lib/loam_attention.py`, `lib/loam_usage_recorder.py`, `lib/loam_offline.py`
+  `lib/loam_attention.py`, `lib/loam_usage_recorder.py`, `lib/loam_launches.py`, `lib/loam_offline.py`
   — host history, optional data disk, swap, disk/RAM pressure sampling, memory
   admission sizing, quarter-hour health checks, systemd unit rendering,
   autocommit, system attention queue, usage recording and the test offline guard.
@@ -292,7 +292,7 @@ happens to existing installs on the previous version:
   `/v1/plugin-services`, `/v1/plugin-updates`, `/v1/marketplace`, `/v1/apps`,
   `/v1/engineers`, `/v1/system`, `/v1/owner`, `/v1/notifications`, `/v1/cards`,
   `/v1/integrations/github`, `/v1/limits`, `/v1/limit-events`, `/v1/usage`,
-  `/v1/agent-availability` and `/v1/update`. The web app (`app/src/server.js`),
+  `/v1/launches`, `/v1/agent-availability` and `/v1/update`. The web app (`app/src/server.js`),
   MCP servers and plugins depend on their request and response shapes.
 - **Files Loam writes into the vault and workspaces.** Thread Markdown records
   and frontmatter (`lib/loam_threads.py`), `agent.json`, `soul.md`, `map.md`,
