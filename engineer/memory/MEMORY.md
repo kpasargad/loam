@@ -4489,6 +4489,7 @@ listener for immediate notification in an open page.
   decorates rows with live `ThreadEngine` state safely back on the event loop
   (using lazy `getattr` so tests constructing `Server` via `object.__new__` keep
   working). `GET /v1/threads/<id>` and `GET /v1/threads/<id>/steps` similarly
-  offload record, step, seen, card, and job reads via `asyncio.to_thread`, and
-  `GET /v1/plugins` shares a single-flight `_plugins_listing()` task. See
-  `tests/test_broker_threads_async.py`.
+  offload record, step, seen, card, and job reads via `asyncio.to_thread`,
+  `GET /v1/plugins/<id>/settings` runs off-loop without repeating `entries_of()`
+  per setting key, and `GET /v1/plugins` shares a single-flight
+  `_plugins_listing()` task. See `tests/test_broker_threads_async.py`.

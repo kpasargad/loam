@@ -5665,10 +5665,13 @@ class Server:
                 import loam_contributions as contrib  # noqa: PLC0415
                 pid = tail[0]
                 if method == "GET":
-                    entries = contrib.entries_of(pid)
-                    body = {"id": pid, "entries": entries,
-                            "values": {e["key"]: contrib.get_setting(pid, e["key"])
-                                       for e in entries}}
+                    def _load_plugin_settings():
+                        entries = contrib.entries_of(pid)
+                        stored = contrib.setting_values(pid)
+                        return {"id": pid, "entries": entries,
+                                "values": {e["key"]: stored.get(e["key"], e.get("default"))
+                                           for e in entries}}
+                    body = await asyncio.to_thread(_load_plugin_settings)
                 elif method == "PATCH":
                     by = author(payload)
                     values = payload.get("values")
