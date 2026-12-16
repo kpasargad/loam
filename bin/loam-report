@@ -4,7 +4,7 @@
   loam report bug --title "…" [--body "…" | --body-file F | stdin] [--patch [RANGE]] [--json]
   loam report feature --title "…" [--body …] [--json]
   loam report idea --title "…" [--body …] [--json]     anything else: I wish, I love, this confused me
-  loam report pr --title "…" [--body …] [--commits SPEC] [--base REF] [--run-tests CMD | --tests TEXT]
+  loam report pr --title "…" [--body …] [--issue REF] [--commits SPEC] [--base REF] [--run-tests CMD | --tests TEXT]
                  [--screens TEXT] [--contracts TEXT] [--branch NAME] [--update N] [--reply TEXT] [--json]
   loam report scrub [--json] < text      what would be taken out of a text
 
@@ -53,6 +53,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--title")
     ap.add_argument("--body")
     ap.add_argument("--body-file")
+    ap.add_argument("--issue", help="issue number or reference this pull request answers (for behaviour/feel changes)")
     ap.add_argument("--patch", nargs="?", const=True, default=False,
                     help="add this checkout's own commits since the release (or RANGE)")
     ap.add_argument("--commits", "--range", action="append", dest="commits",
@@ -132,6 +133,7 @@ def main(argv: list[str]) -> int:
         preview = prc.prepare(
             title=args.title or "",
             body=body or "",
+            issue=args.issue,
             commits=args.commits,
             base=args.base,
             base_branch=args.base_branch,

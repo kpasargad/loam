@@ -50,19 +50,18 @@ const AGREEMENT_TEXT = await fsp.readFile(path.join(APP_ROOT, '..', 'CLA.md'), '
 function makeFixturePr(id, { topic, connected = true }) {
   const title = 'Flush trailing reply buffer before broker restart'
   const body = [
-    '**What must be true after this**, and why:',
-    'When the session broker restarts right as an agent finishes streaming a reply, the final line is written to disk before exit so reloading the thread never drops it.',
+    '**What was wrong, and what this changes:**',
+    'When the session broker restarts right as an agent finishes streaming a reply, the final line could be dropped on reload. Flushes and fsyncs the trailing reply buffer before exit so reloading the thread never drops it.',
     '',
-    '**How it was checked**:',
+    '**How you checked it:**',
     '`python3 tests/run-all test_thread_completion_order.py` — passed (exit 0, 1.8s)',
     '',
-    '**Changed screens**:',
+    '**Screens:**',
     'None (runtime only).',
     '',
-    '- [x] One purpose in this change.',
-    '- [x] Every commit carries a DCO 1.1 sign-off (`Signed-off-by:`) and contributor agreement (`Contributor-agreement: CLA-1.0`, see [CLA.md](CLA.md); added when sent by the owner).',
-    '- [x] Nothing personal in it: no names, addresses, hosts, keys or captured sessions from a real install. Fixtures are synthetic.',
-    '- [x] Any changed contract (plugin seam, `loam.d.ts`, `/v1` route, file format, update path) or library update is named above.',
+    `- [x] Every commit carries the sign-off and contributor agreement ([CLA.md](${SAMPLE_AGREEMENT_URL}); \`Signed-off-by:\` and \`Contributor-agreement: CLA-1.0\`, added when sent by the owner).`,
+    '- [x] Nothing personal in it. Fixtures are synthetic.',
+    '- [x] Any changed contract (plugin seam, `loam.d.ts`, `/v1` route, file format, update path) is named above.',
     '',
     '---',
     'Loam 0.2.52 (development, 1 local commits). Prepared by the owner\'s Loam install and sent by its owner, with personal details taken out.',
@@ -597,10 +596,18 @@ try {
     assert.equal(await page.locator('.report-card-commits').count(), 0, 'hides duplicate single commit subject matching title')
     assertNoRawPatch(cardText, 'ready-collapsed')
 
-    // Description renders Markdown rather than raw asterisks
+    // Description renders Markdown rather than raw asterisks and links CLA.md to its full blob URL
     assert.equal(await page.locator('.report-card-md strong').count() >= 1, true, 'renders Markdown strong elements')
     const mdText = await page.locator('.report-card-md').textContent()
-    assert.ok(!mdText.includes('**What must be true'), 'no raw Markdown asterisks in rendered description')
+    assert.ok(!mdText.includes('**What was wrong'), 'no raw Markdown asterisks in rendered description')
+    assert.ok(mdText.includes('What was wrong, and what this changes:'), 'renders new PR template heading')
+    assert.ok(mdText.includes('How you checked it:'), 'renders How you checked it heading')
+    assert.ok(mdText.includes('Screens:'), 'renders Screens heading')
+    assert.equal(
+      await page.locator('.report-card-md a').first().getAttribute('href'),
+      SAMPLE_AGREEMENT_URL,
+      'renders full CLA.md blob URL as a clickable link in PR body',
+    )
 
     // Surface chrome AND the collapsed "What changes" box carry none of the git/legal jargon before Details/agreement is opened
     const chromeText = await page.evaluate(() => {
@@ -886,6 +893,33 @@ try {
               })
               await page.waitForTimeout(100)
               await page.screenshot({ path: path.join(EVIDENCE_DIR, `${slug}-bottom-${vpName}-${mode}.png`) })
+            }
+            // Expand What it says and capture both phone and desktop, light and dark
+            const expandBodyBtn = page.locator('.report-card-preview:not(.is-diff) .report-card-expand')
+            if (await expandBodyBtn.isVisible()) {
+              await expandBodyBtn.click()
+              await page.waitForSelector('.report-card-md.is-expanded')
+              await checkNoOverflow(page, `${slug}-body-${vpName}-${mode}`)
+              await page.evaluate(() => {
+                const el = document.querySelector('.report-card-preview:not(.is-diff)')
+                if (!el) return
+                let sc = el.parentElement
+                while (sc && sc !== document.documentElement) {
+                  const oy = getComputedStyle(sc).overflowY
+                  if ((oy === 'auto' || oy === 'scroll') && sc.scrollHeight > sc.clientHeight) break
+                  sc = sc.parentElement
+                }
+                if (!sc || sc === document.documentElement) return
+                const er = el.getBoundingClientRect()
+                const sr = sc.getBoundingClientRect()
+                sc.scrollTop = Math.max(0, sc.scrollTop + (er.top - sr.top) - 62)
+              })
+              await page.waitForTimeout(100)
+              await page.screenshot({ path: path.join(EVIDENCE_DIR, `${slug}-body-${vpName}-${mode}.png`) })
+              if (vpName === '1440') {
+                await card.screenshot({ path: path.join(EVIDENCE_DIR, `${slug}-body-card-${vpName}-${mode}.png`) })
+              }
+              await expandBodyBtn.click()
             }
             // Expand What changes and capture both phone and desktop, light and dark
             await page.click('.report-card-preview.is-diff .report-card-expand')

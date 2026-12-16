@@ -516,12 +516,58 @@ def main() -> int:
                   and "token = user_token()" in pr1["diff"],
                   repr(pr1["files"]))
             check("PR body follows template, states Loam/owner attribution, names no agent",
-                  "**What must be true after this**" in pr1["body"]
-                  and "**How it was checked**" in pr1["body"]
-                  and "**Changed screens**" in pr1["body"]
+                  "**What was wrong, and what this changes:**" in pr1["body"]
+                  and "**The issue it answers:**" not in pr1["body"]
+                  and "**How you checked it:**" in pr1["body"]
+                  and "**Screens:**" in pr1["body"]
+                  and "[CLA.md](https://github.com/test/loam/blob/main/CLA.md)" in pr1["body"]
+                  and "[CLA.md](CLA.md)" not in pr1["body"]
+                  and "One purpose in this change" not in pr1["body"]
+                  and sum(1 for ln in pr1["body"].splitlines() if ln.startswith("- [x] ")) == 3
                   and "Prepared by the owner's Loam install and sent by its owner" in pr1["body"]
                   and "wren" not in pr1["body"] and "River" not in pr1["title"],
-                  pr1["body"][:250])
+                  pr1["body"][:450])
+
+            # Unit checks on build_pr_body: default CLA URL, optional issue & contracts, pre-formatted pass-through
+            b_plain = prc.build_pr_body(
+                "Broker could drop the last line on restart.",
+                tests="`python3 tests/run-all` — passed",
+                install_line="Loam 0.2.52",
+            )
+            check("build_pr_body uses default full CLA blob URL, 3-item checklist, omits issue when absent",
+                  "**What was wrong, and what this changes:**\nBroker could drop the last line on restart." in b_plain
+                  and "**The issue it answers:**" not in b_plain
+                  and "**How you checked it:**\n`python3 tests/run-all` — passed" in b_plain
+                  and "**Screens:**\nNone (no screen changed)." in b_plain
+                  and "[CLA.md](https://github.com/loamhq/loam/blob/main/CLA.md)" in b_plain
+                  and "[CLA.md](CLA.md)" not in b_plain
+                  and sum(1 for ln in b_plain.splitlines() if ln.startswith("- [x] ")) == 3,
+                  b_plain)
+            b_issue = prc.build_pr_body(
+                "Add a seam for custom renderers.",
+                issue=42,
+                tests="Before: 120ms; after: 45ms.",
+                screens="Attached phone/desktop light/dark screenshots.",
+                contracts="Adds `renderer.v1` hook in `app/public/loam.d.ts`.",
+                install_line="Loam 0.2.52",
+            )
+            check("build_pr_body includes formatted issue ref and changed contracts when supplied",
+                  "**The issue it answers:** #42" in b_issue
+                  and b_issue.index("**What was wrong, and what this changes:**")
+                      < b_issue.index("**The issue it answers:** #42")
+                      < b_issue.index("**How you checked it:**")
+                      < b_issue.index("**Screens:**")
+                      < b_issue.index("**Changed contracts:**"),
+                  b_issue)
+            b_pre = prc.build_pr_body(
+                "**What was wrong, and what this changes:**\nAlready formatted.",
+                install_line="Loam 0.2.52",
+            )
+            check("build_pr_body preserves pre-formatted new template body and appends footer once",
+                  b_pre.startswith("**What was wrong, and what this changes:**\nAlready formatted.")
+                  and b_pre.count("**What was wrong, and what this changes:**") == 1
+                  and "Prepared by the owner's Loam install" in b_pre,
+                  b_pre)
             check("staged commit has NO Signed-off-by, NO Contributor-agreement, and NO provider trailer before Send",
                   not prc.DCO_RE.search(staged_msg)
                   and not prc.CLA_LINE_RE.search(staged_msg)
@@ -1190,6 +1236,7 @@ def main() -> int:
                 [str(AGENTS / "bin" / "loam"), "report", "pr",
                  "--title", "CLI smoke test fix",
                  "--body", "Checks the full CLI path.",
+                 "--issue", "19",
                  "--commits", l2,
                  "--tests", "python3 tests/test_pr_contribution.py -> OK",
                  "--topic", "report:cli-smoke",
@@ -1199,6 +1246,9 @@ def main() -> int:
             check("CLI `loam report pr --json` exits 0 and emits frozen draft + card",
                   cli_pr.returncode == 0, cli_pr.stderr)
             cli_data = json.loads(cli_pr.stdout)
+            check("CLI `--issue 19` populates The issue it answers in PR body",
+                  "**The issue it answers:** #19" in cli_data["body"],
+                  cli_data["body"][:300])
             cli_id = cli_data["id"]
             cli_card = subprocess.run(
                 [str(AGENTS / "bin" / "loam"), "report", "card", cli_id],

@@ -938,8 +938,21 @@ def _clean_branch_name(raw: str | None, title: str, base_branch: str,
 # PR body (follows .github/pull_request_template.md)
 # ---------------------------------------------------------------------------
 
-def build_pr_body(body: str, *, tests: str | None = None,
+def _format_issue_ref(issue: str | int | None) -> str:
+    if issue is None:
+        return ""
+    raw = str(issue).strip()
+    if not raw:
+        return ""
+    if raw.isdigit():
+        return f"#{raw}"
+    return raw
+
+
+def build_pr_body(body: str, *, issue: str | int | None = None,
+                  tests: str | None = None,
                   screens: str | None = None, contracts: str | None = None,
+                  agreement_url: str | None = None,
                   install_line: str | None = None) -> str:
     text = (body or "").strip()
     footer = (
@@ -947,25 +960,28 @@ def build_pr_body(body: str, *, tests: str | None = None,
         "Prepared by the owner's Loam install and sent by its owner, "
         "with personal details taken out."
     )
-    if "**What must be true after this**" in text:
+    if "**What was wrong, and what this changes" in text:
         if "Prepared by the owner's Loam" not in text:
             return f"{text}\n\n{footer}"
         return text
 
     checked = (tests or "").strip() or "Not recorded."
     screen_note = (screens or "").strip() or "None (no screen changed)."
-    parts = [
-        f"**What must be true after this**, and why:\n{text}",
-        f"**How it was checked**:\n{checked}",
-        f"**Changed screens**:\n{screen_note}",
-    ]
+    issue_ref = _format_issue_ref(issue)
+    cla_url = (agreement_url or "").strip() or pr_terms.agreement_url("loamhq/loam", "main")
+    parts = [f"**What was wrong, and what this changes:**\n{text}"]
+    if issue_ref:
+        parts.append(f"**The issue it answers:** {issue_ref}")
+    parts.extend([
+        f"**How you checked it:**\n{checked}",
+        f"**Screens:**\n{screen_note}",
+    ])
     if contracts and contracts.strip():
-        parts.append(f"**Contracts and library updates**:\n{contracts.strip()}")
+        parts.append(f"**Changed contracts:**\n{contracts.strip()}")
     parts.append("\n".join([
-        "- [x] One purpose in this change.",
-        "- [x] Every commit carries a DCO 1.1 sign-off (`Signed-off-by:`) and contributor agreement (`Contributor-agreement: CLA-1.0`, see [CLA.md](CLA.md); added when sent by the owner).",
-        "- [x] Nothing personal in it: no names, addresses, hosts, keys or captured sessions from a real install. Fixtures are synthetic.",
-        "- [x] Any changed contract (plugin seam, `loam.d.ts`, `/v1` route, file format, update path) or library update is named above.",
+        f"- [x] Every commit carries the sign-off and contributor agreement ([CLA.md]({cla_url}); `Signed-off-by:` and `Contributor-agreement: {CLA_ID}`, added when sent by the owner).",
+        "- [x] Nothing personal in it. Fixtures are synthetic.",
+        "- [x] Any changed contract (plugin seam, `loam.d.ts`, `/v1` route, file format, update path) is named above.",
     ]))
     parts.append(footer)
     return "\n\n".join(parts)
@@ -1532,6 +1548,7 @@ def _ensure_object_in_bare(source: Path, bare: Path, rev: str, tmp_name: str) ->
 
 
 def prepare(*, title: str = "", body: str = "",
+            issue: str | int | None = None,
             commits: list[str] | None = None,
             base: str | None = None,
             base_branch: str = "main",
@@ -1588,7 +1605,7 @@ def prepare(*, title: str = "", body: str = "",
         raise ContributionError("a pull request needs a title", code="bad_input")
     if not body and updates_pr is None:
         raise ContributionError(
-            "a pull request needs a description: what must be true after this, and why",
+            "a pull request needs a description: what was wrong, and what this changes",
             code="bad_input",
         )
     if not body and updates_pr is not None:
@@ -1823,7 +1840,8 @@ def prepare(*, title: str = "", body: str = "",
         eff_names = _effective_names(names)
         clean_title, removed = fb.scrub(title, names=eff_names, paths=paths, domain=domain)
         raw_body = build_pr_body(
-            body, tests=tests_note, screens=screens, contracts=contracts,
+            body, issue=issue, tests=tests_note, screens=screens, contracts=contracts,
+            agreement_url=pr_terms.agreement_url(target_repo, base_branch),
             install_line=fb.install_line(),
         )
         clean_body, body_rem = fb.scrub(raw_body, names=eff_names, paths=paths, domain=domain)
