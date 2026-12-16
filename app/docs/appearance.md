@@ -7,16 +7,16 @@ neutral core fallback) are built in; Deep Forest, Autumn, Yosemite, Mist Trail
 and Foundry are first-party themes from the Market (since 0.2.5, 2026-11-18),
 and share the picker with any other installed theme. The chosen theme’s named option group follows the
 picker, then Mode and Size. Choices update immediately without a reload or
-palette stylesheet fetch. Bootstrap reads host preferences in parallel with the
-installed theme catalog. An optional display face loads on first selection;
-the page can paint in the fallback face while that stylesheet is pending.
-Latte & Newspaper offers Agent colours (Palette or Latte tones) and Agent
+palette stylesheet fetch. A new display face loads on first selection. Latte & Newspaper offers Agent colours (Palette or Latte tones) and Agent
 shapes (Each its own, Circle, Rounded square or Latte art). Circle is the
 default; Latte art reveals its Inside and In a mug controls. Mode offers Light, Dark, Sun and
 System; the duplicate rail toggle is removed. Size changes
 live from 60% to 200%, in 5% slider steps (with `−`/`+` and keyboard steps of 5% up to 150% and 10% above 150%); Reset restores 100% (calibrated to `0.9` of the original unscaled layout, so CSS `zoom` spans `0.54`–`1.80`). Desktop Ctrl/Cmd plus,
 minus and zero use the same setting, including while composing. The installed
 theme's page in Settings › Plugins also saves mode and theme options.
+
+At startup, the app reads host appearance preferences in parallel with the
+installed theme catalog.
 
 The device kind is the primary pointer: coarse is `phone`, everything else is
 `desktop`. Tablets with a coarse primary pointer share phone preferences. A
@@ -62,8 +62,8 @@ and serves it only if it is `@font-face` rules for font files beside it,
 rewritten to `/api/plugins/<id>/files/…` (`themeFontsCSS` in `src/themes.js`;
 any other theme with a `fonts.css` of that shape gets its faces the same way). Inactive cover
 captions use the declared serif fallback until their face has been activated;
- opening Appearance does not download five fonts. The saved active theme's font
- stylesheet loads without blocking first paint. No vendor is contacted by the app.
+opening Appearance does not download five fonts. The saved active theme's font
+stylesheet enters the parser before first paint. No vendor is contacted by the app.
 Autumn alone has separate daylight and evening photographs.
 
 Theme selection, `options.<theme-id>.agent-shapes` and
