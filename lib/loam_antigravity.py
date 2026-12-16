@@ -369,6 +369,7 @@ def resolve_variant(model: str | None, effort: str | None = None,
 
 
 _refreshing = threading.Lock()
+_probe_lock = threading.Lock()
 
 
 def _login_key() -> tuple:
@@ -383,12 +384,25 @@ def _login_key() -> tuple:
     return signature(TOKEN_FILE), signature(ACCOUNT_FILE)
 
 
-def _refresh() -> dict:
+def _refresh(*, force: bool = True) -> dict:
     global _login_cache
-    key = _login_key()
-    state = _probe()
-    _login_cache = (time.monotonic(), key, state)
-    return state
+    with _probe_lock:
+        key = _login_key()
+        if not force and _login_cache and _login_cache[1] == key:
+            return _login_cache[2]
+        state = _probe()
+        _login_cache = (time.monotonic(), _login_key(), state)
+        return state
+
+
+def _start_background_refresh() -> None:
+    if _refreshing.acquire(blocking=False):
+        def run():
+            try:
+                _refresh(force=True)
+            finally:
+                _refreshing.release()
+        threading.Thread(target=run, name="antigravity-login", daemon=True).start()
 
 
 def login_state(fresh: bool = False) -> dict:
@@ -396,16 +410,24 @@ def login_state(fresh: bool = False) -> dict:
     during background refresh so the providers route can return immediately.
     """
     now = time.monotonic()
-    if fresh or not _login_cache or _login_cache[1] != _login_key():
-        return _refresh()
-    if now - _login_cache[0] >= LOGIN_CACHE_S and _refreshing.acquire(blocking=False):
-        def run():
-            try:
-                _refresh()
-            finally:
-                _refreshing.release()
-        threading.Thread(target=run, name="antigravity-login", daemon=True).start()
-    return _login_cache[2]
+    key = _login_key()
+    cached = _login_cache
+    if fresh or not cached:
+        return _refresh(force=fresh)
+    if cached[1] != key:
+        prev_tok, prev_acct = cached[1]
+        cur_tok, cur_acct = key
+        # Routine OAuth access-token refresh in place while already connected
+        # (token file still exists and account marker unchanged): serve cached
+        # state now and refresh behind the request instead of blocking 1-2 s.
+        if (cached[2].get("connected") and prev_tok is not None
+                and cur_tok is not None and prev_acct == cur_acct):
+            _start_background_refresh()
+            return cached[2]
+        return _refresh(force=False)
+    if now - cached[0] >= LOGIN_CACHE_S:
+        _start_background_refresh()
+    return cached[2]
 
 
 # -- signing in, and out (2026-11-11) --------------------------------------
@@ -716,9 +738,10 @@ def row_usage() -> dict | None:
     """The row's ``usage``: the kept reading, if it was taken on the login
     the box holds now, else None."""
     usage = read_usage()
+    if usage is None:
+        return None
     state = login_state()
-    if usage is None or not state["connected"] \
-            or usage.get("account") != state["account"]:
+    if not state["connected"] or usage.get("account") != state["account"]:
         return None
     return usage
 

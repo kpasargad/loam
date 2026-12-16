@@ -939,6 +939,9 @@ PAGE_RELAY: dict[str, list[str] | str] = {
         "status, chunk upload (PATCH) and cancel for an owner-only resumable upload (not a setting)",
     "rest === '/attachments/from-file'":
         "attach an existing Large files or vault file directly to a thread draft without re-uploading (not a setting)",
+    # Browser launch timeline telemetry (2026-12-15): local ring buffer in state, not a setting.
+    "rest === '/launches'":
+        "records one browser launch timeline locally in Loam's state (read by `loam launches`, not a setting)",
 }
 
 

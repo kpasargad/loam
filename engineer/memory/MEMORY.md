@@ -4448,3 +4448,32 @@ listener for immediate notification in an open page.
   as escapes (`\ufeff`, `\u200b`, `\uFE0E`, `\uFE0F`), while vendored third-party files under
   `vendor/` (`plugins/comments/page/vendor/codemirror.js`) are excluded. The tree guard runs
   as part of `tests/test_pr_accept.py` in CI so the rule and the repository cannot drift apart.
+
+## 2026-12-15 — Launch timeline record and `/v1/providers` cold-start fixes
+
+- **Local launch record (`lib/loam_launches.py`, `bin/loam-launches`, `POST /v1/launches`):**
+  Every app open beacons one sanitized JSON timeline (navigation timing, every
+  resource and API request with start/duration/size/cache status, UI milestones
+  from `boot_script` through `list_tappable`, device class, connection info,
+  and still-in-flight API calls; zero message content or query strings) into
+  `<state>/launches.jsonl` (mode `0600`, ring-buffered to the last 200 opens).
+  `loam launches [N]` prints median/p90 summaries by step and endpoint plus
+  ASCII waterfalls. `POST /api/launches` is classified in `PAGE_RELAY`
+  (`lib/loam_settings.py`) and returns `204` even if a broker does not support it.
+- **`GET /v1/providers` cold and token-refresh latency (`bin/session-broker`,
+  `lib/loam_provider_usage.py`, `lib/loam_antigravity.py`, `lib/loam_opencode.py`,
+  `lib/loam_codex.py`, `lib/loam_broker.py`):**
+  On the first fetch after a broker restart, `Refresh.on_fetch()` used to join
+  all usage-reader subprocesses inline (4–7 s) even when valid usage JSON files
+  already existed on disk, and `Server.providers()` built the four provider rows
+  serially (`alias_table` + `codex.status_line` + `agy.login_state` +
+  `opencode.login_state` ≈ 2.9 s). `on_fetch()` now checks `kept()` in parallel
+  and schedules refreshes behind the request whenever a kept reading exists on
+  disk (keeping inline parallel reads only when `kept()` is `None`);
+  `Server.providers()` builds all four rows in parallel; `serve()` warms the
+  four provider caches in a background daemon thread at startup (skipped under
+  `LOAM_USAGE_READS=off` or `LOAM_OFFLINE=1`); all four login/alias caches have
+  single-flight locks; and `agy.login_state()` refreshes in the background when
+  `antigravity-oauth-token` is updated in place while already connected with an
+  unchanged `account.json` (sign-in, sign-out, account change, prior
+  disconnected state, and `fresh=True` still probe synchronously).

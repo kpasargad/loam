@@ -89,6 +89,16 @@ import { closeVisualView } from './reply-visuals.js'
 
 import { h, morph, kept, blob, icon, wave, loamMark, on as onNode } from './ui.js'
 import { configureErrorHandoff, createErrorTracker, askAgentButton, errorBanner, errorActions, errorThreadTitle, beginErrorRenderPass, endErrorRenderPass, recordFailedRequest, recordServerReachable } from './error-handoff.js'
+import { createLaunchTrace } from './launch-trace.js'
+
+const isFixtureLaunch = (() => {
+  try { return new URL(globalThis.location?.href ?? 'http://placeholder').searchParams.get('threads') === 'fixture' }
+  catch { return false }
+})()
+const launchTrace = createLaunchTrace({
+  enabled: !isFixtureLaunch && typeof window !== 'undefined' && typeof document !== 'undefined',
+})
+launchTrace.mark('script_start')
 
 const lastClassicSession = rememberedSession()
 const store = createStore()
@@ -106,6 +116,7 @@ const state = {
   agents: createAgents([]), // the host's agents: id, name — see sessions.js
   agentsReady: false,
   providers: [],
+  providersLoaded: false,
   profileAgent: null,
   profileTab: 'activity',
   // What the composer is carrying, and the host's cap on it. The attachments
@@ -217,6 +228,7 @@ function draw() {
 // ------------------------------------------------------------------- the api
 
 async function api(method, path, body, { signal, quiet = false } = {}) {
+  const doneTrace = launchTrace.trackApiStart(`/api${path}`)
   let res
   try {
     res = await fetch(`/api${path}`, {
@@ -226,12 +238,18 @@ async function api(method, path, body, { signal, quiet = false } = {}) {
       signal,
     })
   } catch (networkErr) {
+    doneTrace()
     if (!quiet && networkErr?.name !== 'AbortError' && !authExpired()) {
       recordFailedRequest({ method, path: `/api${path}`, status: 0, message: networkErr?.message || 'Network error', networkError: true })
     }
     throw networkErr
   }
-  const text = await res.text()
+  let text
+  try {
+    text = await res.text()
+  } finally {
+    doneTrace()
+  }
   let parsed = null
   try {
     parsed = text === '' ? null : JSON.parse(text)
@@ -737,6 +755,8 @@ async function loadProviders() {
   } catch (error) {
     state.providersError = error.message
     state.providers = []
+  } finally {
+    state.providersLoaded = true
   }
   loadAgentAvailability(true)
   schedule()
@@ -1149,6 +1169,21 @@ function render() {
     deletion.isError ? askAgentButton({ message: deletion.text, surface: 'files-restore-toast', page: 'Files', variant: 'toast', compact: true, inThread: false, onSent: () => { deletedFileNotice = null; clearTimeout(deletedFileNoticeTimer) } }) : null) : null
   morph(root, authExpired() || welcoming ? [screen] : [notice, screen, deleted, ...registry.draw('app.overlay', { slot: 'overlay', screen: state.screen, wide: state.wide })])
   endErrorRenderPass()
+  launchTrace.mark('first_screen_drawn')
+  if (!onboarding.checking) {
+    launchTrace.mark('making_room_gone')
+    const settled = authExpired() ? 'auth'
+      : onboarding.needed ? 'welcome'
+      : state.wide ? state.navigator
+      : state.screen === 'home' ? 'chats'
+      : state.screen === 'threads' ? 'thread'
+      : state.screen
+    launchTrace.setMeta({ screen: settled, appVersion: state.loamVersion || null })
+    if (!welcoming && !authExpired() && threads.st.checked) {
+      launchTrace.mark('chat_list_shown')
+      launchTrace.scheduleTappable({ screen: settled, appVersion: state.loamVersion || null })
+    }
+  }
   page.fitToolOutputs(); if (modern || state.wide && state.navigator === 'chats') threads.afterRender()
   if (panels.visible()) sidePanel.afterRender()
   page.restoreFilePlace(); if (panels.visible()) sidePanel.host.restoreFilePlace()
@@ -1941,14 +1976,17 @@ const landingItem = itemFromURL(landingURL)
 if (landingURL.searchParams.get('threads') === 'fixture') threads.preview()
 else {
   const listing = threads.load()
-  // Use the runtime's starter marker, never a browser-local setup flag. A
-  // finished hello stays put, and an explicit address keeps its destination.
-  await Promise.all([listing, loadProviders()])
+  const providersLoading = loadProviders()
+  // Use the runtime's starter marker, never a browser-local setup flag. Wait on
+  // providers only when an untouched Hello thread still needs them to decide
+  // welcome vs Chats; returning owners get the list as soon as it arrives.
+  await listing
   const hello = threads.st.threads.find(row => row.hello === true)
   if (hello) {
     try {
       const record = await api('GET', `/threads/${encodeURIComponent(hello.id)}?seen=0`)
       if (untouchedHello(record)) {
+        await providersLoading
         onboarding.listOnPhone = record.messages.some(hasFirstMinuteGreeting)
         onboarding.hello = hello.id
         onboarding.needed = !state.providers.some(p => ['claude-code', 'codex', 'antigravity', 'opencode'].includes(p.id) && p.connected)

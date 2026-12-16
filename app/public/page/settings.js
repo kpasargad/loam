@@ -703,7 +703,9 @@ function settingsProviders({ back = true, heading = true, footnote = true } = {}
     // page it is fixed on.
     ...(host.state.agentAvailability?.agents_can_run === false ? [] : host.state.providers.map((p) => host.loginNotice(p.id)).filter(Boolean)),
     rows.length === 0
-      ? h('div', { class: 'reason' }, 'Providers could not be loaded. Try reopening Settings.', ' ', askAgentButton({ message: 'Providers could not be loaded. Try reopening Settings.', surface: 'settings-providers', page: 'Settings › Connections', inThread: false, variant: 'inline', compact: true }))
+      ? host.state.providersLoaded === false
+        ? h('p', { class: 'note', role: 'status', text: 'Checking AI providers…' })
+        : h('div', { class: 'reason' }, 'Providers could not be loaded. Try reopening Settings.', ' ', askAgentButton({ message: 'Providers could not be loaded. Try reopening Settings.', surface: 'settings-providers', page: 'Settings › Connections', inThread: false, variant: 'inline', compact: true }))
       : h(
           'div',
           { class: 'rows' },

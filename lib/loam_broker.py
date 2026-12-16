@@ -13,6 +13,7 @@ import signal
 import stat
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -558,6 +559,7 @@ ALIAS_TABLE_RE = re.compile(rb'aliases:\{\w+:\{default:"')
 ALIAS_ENTRY_RE = re.compile(rb'[{,](\w+):\{default:"([^"]+)"')
 ALIAS_BEST_RE = re.compile(rb'best:"(\w+)"')
 _ALIASES: dict = {}
+_ALIASES_LOCK = threading.Lock()
 
 
 def alias_table(binary: str | Path | None = None) -> dict:
@@ -575,25 +577,28 @@ def alias_table(binary: str | Path | None = None) -> dict:
     key = (str(target), info.st_size, info.st_mtime_ns)
     if _ALIASES.get("key") == key:
         return _ALIASES["table"]
-    aliases, best = {}, None
-    try:
-        with target.open("rb") as handle, mmap.mmap(
-                handle.fileno(), 0, access=mmap.ACCESS_READ) as data:
-            found = ALIAS_TABLE_RE.search(data)
-            if found:
-                segment = data[found.start():found.start() + 4000]
-                segment = segment.split(b"alias_migration")[0]
-                head = segment.split(b"defaults:")[0]
-                aliases = {k.decode(): v.decode()
-                           for k, v in ALIAS_ENTRY_RE.findall(head)}
-                match = ALIAS_BEST_RE.search(segment)
-                best = match.group(1).decode() if match else None
-    except (OSError, ValueError):
+    with _ALIASES_LOCK:
+        if _ALIASES.get("key") == key:
+            return _ALIASES["table"]
         aliases, best = {}, None
-    table = {"version": target.name, "binary": str(target),
-             "aliases": aliases, "best": best}
-    _ALIASES.update(key=key, table=table)
-    return table
+        try:
+            with target.open("rb") as handle, mmap.mmap(
+                    handle.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                found = ALIAS_TABLE_RE.search(data)
+                if found:
+                    segment = data[found.start():found.start() + 4000]
+                    segment = segment.split(b"alias_migration")[0]
+                    head = segment.split(b"defaults:")[0]
+                    aliases = {k.decode(): v.decode()
+                               for k, v in ALIAS_ENTRY_RE.findall(head)}
+                    match = ALIAS_BEST_RE.search(segment)
+                    best = match.group(1).decode() if match else None
+        except (OSError, ValueError):
+            aliases, best = {}, None
+        table = {"version": target.name, "binary": str(target),
+                 "aliases": aliases, "best": best}
+        _ALIASES.update(key=key, table=table)
+        return table
 
 
 def resolves_to(alias: str, table: dict | None = None) -> str | None:

@@ -11,6 +11,7 @@ import os
 import re
 import signal
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -156,6 +157,7 @@ def login_state() -> dict:
 # does not start a node process on every call. A changed or removed file is a
 # new key and a new reading.
 _status_cache: tuple[tuple, str | None] | None = None
+_status_lock = threading.Lock()
 
 
 def _auth_key() -> tuple:
@@ -174,18 +176,22 @@ def status_line() -> str | None:
     key = _auth_key()
     if _status_cache is not None and _status_cache[0] == key:
         return _status_cache[1]
-    try:
-        done = subprocess.run([CODEX, *STATUS_ARGV], env=env(),
-                              capture_output=True, text=True, timeout=20,
-                              cwd=str(CODEX_HOME))
-        lines = [line.strip() for line in
-                 cfg.plain(done.stdout + "\n" + done.stderr).splitlines()
-                 if line.strip()]
-        line = lines[-1][:cfg.LOGIN_MESSAGE_CHARS] if lines else None
-    except (OSError, subprocess.TimeoutExpired):
-        line = None
-    _status_cache = (key, line)
-    return line
+    with _status_lock:
+        key = _auth_key()
+        if _status_cache is not None and _status_cache[0] == key:
+            return _status_cache[1]
+        try:
+            done = subprocess.run([CODEX, *STATUS_ARGV], env=env(),
+                                  capture_output=True, text=True, timeout=20,
+                                  cwd=str(CODEX_HOME))
+            lines = [line.strip() for line in
+                     cfg.plain(done.stdout + "\n" + done.stderr).splitlines()
+                     if line.strip()]
+            line = lines[-1][:cfg.LOGIN_MESSAGE_CHARS] if lines else None
+        except (OSError, subprocess.TimeoutExpired):
+            line = None
+        _status_cache = (key, line)
+        return line
 
 
 def sign_out() -> dict:

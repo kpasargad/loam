@@ -539,3 +539,17 @@ have never met.
   (`.dc-dlg-scrim`, `.sh-dlg-scrim`, `.image-view`, `.visual-view`) remain
   unaffected. See `test/style.test.js` and
   `plugins/comments/test/editor-overlays-browser.mjs`.
+- **Non-blocking launch and local launch record** (`public/launch-trace.js`,
+  `public/theme-boot.js`, `public/app.js`, `public/page/settings.js`,
+  `src/server.js`): startup begins `loadProviders()` alongside `threads.load()`,
+  awaits `threads.load()` alone, and awaits `loadProviders()` only inside
+  `if (untouchedHello(record))` where providers decide welcome vs Chats.
+  Returning owners get the chat list as soon as `/api/threads` answers and never
+  see a welcome flash; Settings › Connections shows `Checking AI providers…`
+  while `state.providersLoaded === false`. Every non-fixture app open records a
+  compact timeline (navigation timing, resource/API timings & cache status, UI
+  marks from `script_start` through `list_tappable`, device class, connection
+  info, and in-flight APIs; no message content or query values) and beacons it
+  once via `POST /api/launches` (which silently answers `204` even on older or
+  mock brokers) when the list becomes tappable or at 60 s / `pagehide`. See
+  `test/launch-trace.test.js` and `loam launches`.

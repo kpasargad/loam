@@ -24,6 +24,7 @@ returned None.
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import os
 import threading
@@ -152,16 +153,41 @@ class Refresh:
 
     def on_fetch(self) -> list[str]:
         """Start due provider reads in the background, at most once per provider per minute.
-        Return which providers were scheduled without delaying the request.
+        Return which providers were scheduled without delaying the request when a
+        kept reading is already on disk; providers with no reading yet still read
+        inline in parallel on the first fetch.
         """
         done = [p for p in self.readers if self._claim(p, FETCH_EVERY_S)]
-        inline = [p for p in done if p not in self.ever_read]
+        if not done:
+            return []
+        first_candidates = [p for p in done if p not in self.ever_read]
+        inline: list[str] = []
         behind = [p for p in done if p in self.ever_read]
-        # In line, but side by side (2026-11-15): a third reader made the
-        # sum ~8 s on a fresh broker's first fetch; side by side it is the
-        # slowest one's, ~3.5 s.
-        for provider in inline:
-            self.ever_read.add(provider)
+        if first_candidates:
+            def _has_kept(provider: str) -> bool:
+                reader = self.readers[provider]
+                try:
+                    return reader.kept() is not None
+                except Exception:  # noqa: BLE001 - treat failed kept() as absent
+                    return False
+
+            kept_map: dict[str, bool] = {}
+            if len(first_candidates) == 1:
+                p = first_candidates[0]
+                kept_map[p] = _has_kept(p)
+            else:
+                with concurrent.futures.ThreadPoolExecutor(
+                        max_workers=len(first_candidates)) as pool:
+                    futs = {pool.submit(_has_kept, p): p for p in first_candidates}
+                    for fut, p in futs.items():
+                        kept_map[p] = fut.result()
+            for provider in first_candidates:
+                self.ever_read.add(provider)
+                if kept_map[provider]:
+                    behind.append(provider)
+                else:
+                    inline.append(provider)
+        # In line, side by side, only for providers with no kept reading yet.
         firsts = [threading.Thread(target=self.read, args=(p,),
                                    name=f"provider-usage-first-{p}", daemon=True)
                   for p in inline]
@@ -170,7 +196,14 @@ class Refresh:
         for t in firsts:
             t.join()
         if behind:
-            t = threading.Thread(target=lambda: [self.read(p) for p in behind],
+            def _run_behind() -> None:
+                if len(behind) == 1:
+                    self.read(behind[0])
+                    return
+                with concurrent.futures.ThreadPoolExecutor(
+                        max_workers=len(behind)) as pool:
+                    list(pool.map(self.read, behind))
+            t = threading.Thread(target=_run_behind,
                                  name="provider-usage-read", daemon=True)
             t.start()
             self.last_thread = t
