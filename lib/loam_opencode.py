@@ -1817,6 +1817,14 @@ def _model_context_window(model_id: str | None) -> int | None:
     return None
 
 
+def is_provider_progress(kind: str | None) -> bool:
+    """Evidence that the provider is generating again after a native retry."""
+    return isinstance(kind, str) and (
+        kind.startswith(("session.text.", "session.reasoning.", "session.tool.input."))
+        or kind in ("session.tool.called", "session.step.ended")
+    )
+
+
 class Translator:
     """Translate OpenCode 2.x ``opencode serve`` SSE events (``/api/event``)
     into Loam's broker event stream.
@@ -1864,6 +1872,8 @@ class Translator:
         self._num_steps: int = 0
         self._last_text: str = ""
         self._error: str | None = None
+        self._failed_step_id: str | None = None
+        self._retrying_failed_step = False
         self._aborted: bool = False
 
     @property
@@ -1901,6 +1911,8 @@ class Translator:
         self._num_steps = 0
         self._last_text = ""
         self._error = None
+        self._failed_step_id = None
+        self._retrying_failed_step = False
         self._aborted = False
         return [self._base("system", subtype="init", provider="opencode",
                            model=self.model)]
@@ -2060,6 +2072,18 @@ class Translator:
         if not is_root and not (self.turn_started or self._bg_jobs):
             return []
         parent = self._parent_for(sid)
+
+        if is_root and kind == "session.retry.scheduled":
+            # A mid-stream drop can emit step.failed before scheduling its retry.
+            # Match the failed assistant message so unrelated errors stay visible.
+            if self._failed_step_id and self._failed_step_id == data.get("assistantMessageID"):
+                self._retrying_failed_step = True
+            return []
+        if (is_root and self._retrying_failed_step
+                and (is_provider_progress(kind) or kind == "session.execution.succeeded")):
+            self._error = None
+            self._failed_step_id = None
+            self._retrying_failed_step = False
 
         if kind == "session.step.started":
             if is_root:
@@ -2227,6 +2251,8 @@ class Translator:
                     self._aborted = True
                 elif err_msg:
                     self._error = err_msg
+                    self._failed_step_id = mid if isinstance(mid, str) else None
+                    self._retrying_failed_step = False
             if is_root and self._part_open:
                 return self._close_open_root_parts()
             return []

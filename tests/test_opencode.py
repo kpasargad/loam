@@ -435,6 +435,31 @@ wake_fin = tr.feed({"type": "session.execution.succeeded", "data": {"sessionID":
 check("follow-up turn finishes cleanly with result",
       (wake_fin[-1]["type"], wake_fin[-1]["result"], tr.done), ("result", "Subagent done.", True))
 
+# OpenCode emits a failed step before retry.scheduled when a stream drops
+# after producing output. The retry can finish the same execution successfully.
+def after_stream_drop(retry_message: str | None) -> dict:
+    translator = oc.Translator("fixture", "ses_root")
+    translator.reset_turn()
+
+    def feed(kind, **data):
+        return translator.feed({"type": kind, "data": {"sessionID": "ses_root", **data}})
+
+    error = {"type": "provider.transport", "message": "Connection lost: ECONNRESET"}
+    feed("session.step.failed", assistantMessageID="msg_failed", error=error)
+    if retry_message:
+        feed("session.retry.scheduled", assistantMessageID=retry_message, attempt=1, error=error)
+    feed("session.text.ended", assistantMessageID="msg_answer", text="Recovered answer.")
+    return feed("session.execution.succeeded")[-1]
+
+
+recovered = after_stream_drop("msg_failed")
+check("a recovered OpenCode stream retry does not turn success into failure",
+      (recovered["is_error"], recovered["result"]), (False, "Recovered answer."))
+check("a retry for another assistant message does not clear an unrelated step error",
+      after_stream_drop("msg_other")["is_error"], True)
+check("an unretried provider step error stays visible", after_stream_drop(None)["is_error"], True)
+
+
 # Honest Fireworks spend ledger (no invented quota bar when Go is disconnected).
 oc.record_spend("fireworks-ai/accounts/fireworks/models/kimi-k3p1-pro", res["total_cost_usd"], res["usage"], session_id="s1")
 oc.sign_out_go()
