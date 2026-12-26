@@ -191,6 +191,10 @@ The handoff names the last message it covers. If a member already keeps a
 workspace summary, Loam uses that until a private handoff is ready and
 honors later edits to it.
 
+In the official Claude picker, family choices follow CLI updates and show
+the version they select. If the CLI lists them, **Opus 5.6** and **Sonnet 5.6**
+are also available as fixed model choices.
+
 **Branch from a message.** Choose the agent who should answer. The new
 composer opens empty with the source message attached as a quote. Write an
 opening or remove the quote to start a plain thread. A sent quote goes back

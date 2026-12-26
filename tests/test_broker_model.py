@@ -222,7 +222,7 @@ async def main() -> None:
     rows = {row["id"]: row for row in answer["providers"]}
     wired = rows["claude-code"]
     check("the wired provider lists the aliases this CLI takes",
-          [m["id"] for m in wired["models"]],
+          [m["id"] for m in wired["models"] if not m["id"].startswith("claude-")],
           [alias for alias, _ in cfg.CLAUDE_CODE_MODELS])
     check("...each with a display name", wired["models"][0]["name"], "Fable")
     check("...and the five effort levels",
@@ -341,6 +341,11 @@ async def main() -> None:
               (by_id["opusplan"]["resolves_to"],
                by_id["opusplan"]["resolves_to_after_plan"]),
               ("claude-opus-5-6", "claude-sonnet-5-6"))
+        check("...both concrete 5.6 models are selectable under their own names",
+              [(m["id"], m["name"], m["resolves_to"]) for m in wired["models"]
+               if m["id"].startswith("claude-")],
+              [("claude-opus-5-6", "Opus 5.6", "claude-opus-5-6"),
+               ("claude-sonnet-5-6", "Sonnet 5.6", "claude-sonnet-5-6")])
 
         # Repeat read against the same unchanged build reuses the cache.
         await route(server, "GET", "/v1/providers", params={"agent": "probe"})
@@ -372,6 +377,8 @@ async def main() -> None:
                wired["cli_version"]),
               ("claude-fable-5-1", "claude-opus-5-5", "claude-haiku-5-4",
                "claude-fable-5-1", "2.1.319"))
+        check("...the older CLI offers neither fixed 5.6 choice",
+              [model for model in by_id if model.startswith("claude-")], [])
 
         # best resolving to a concrete id distinct from any family, and error responses ignored.
         link.unlink()
@@ -380,6 +387,7 @@ async def main() -> None:
             init_models=[
                 {"value": "opus", "resolvedModel": "claude-opus-5-7"},
                 {"value": "sonnet", "resolvedModel": "claude-sonnet-5-7"},
+                {"value": "claude-opus-5-6", "resolvedModel": "claude-opus-5-6"},
             ],
             set_model_map={"best": "claude-opus-5-6"},
             extra_error_aliases={"fable", "haiku"},
@@ -392,6 +400,8 @@ async def main() -> None:
               (by_id["best"]["resolves_to"], by_id["opus"]["resolves_to"],
                by_id["fable"]["resolves_to"], by_id["haiku"]["resolves_to"]),
               ("claude-opus-5-6", "claude-opus-5-7", None, None))
+        check("...a listed fixed ID stays available after the family moves on",
+              by_id.get("claude-opus-5-6", {}).get("resolves_to"), "claude-opus-5-6")
 
         # A build that cannot be probed (non-executable or unresponsive) says null, not old cache.
         (builds / "2.1.400").write_bytes(b"no table and not executable")

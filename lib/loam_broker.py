@@ -551,6 +551,10 @@ CLAUDE_CODE_MODELS = (
     ("sonnet[1m]", "Sonnet (1M context)"),
 )
 PROVIDER_MODELS = {"claude-code": CLAUDE_CODE_MODELS}
+CLAUDE_CODE_FIXED_MODELS = (
+    ("claude-opus-5-6", "Opus 5.6"),
+    ("claude-sonnet-5-6", "Sonnet 5.6"),
+)
 
 # What each alias runs on today (since 2026-11-10): `resolves_to` on the
 # providers row. Originally read by scraping a baked JS table out of the
@@ -569,19 +573,20 @@ _ALIASES: dict = {}
 _ALIASES_LOCK = threading.Lock()
 
 
-def _probe_claude_aliases(target: Path) -> tuple[str | None, dict[str, str], str | None]:
+def _probe_claude_aliases(target: Path) -> tuple[str | None, dict[str, str], str | None, set[str]]:
     """Query `target` via Claude Code's stream-json control protocol (`initialize`
     + `set_model`) in an isolated scratch HOME with no credentials or model calls.
-    Returns `(cli_version, aliases, best)`."""
+    Returns `(cli_version, aliases, best, model_ids)`."""
     import select  # noqa: PLC0415
     import tempfile  # noqa: PLC0415
 
     if not os.access(target, os.X_OK):
-        return None, {}, None
+        return None, {}, None, set()
 
     cli_version: str | None = None
     aliases: dict[str, str] = {}
     best_model: str | None = None
+    model_ids: set[str] = set()
 
     with tempfile.TemporaryDirectory(prefix="loam-claude-alias-probe-") as scratch:
         env = {
@@ -615,7 +620,7 @@ def _probe_claude_aliases(target: Path) -> tuple[str | None, dict[str, str], str
                 env=env,
             )
         except OSError:
-            return None, {}, None
+            return None, {}, None, set()
 
         deadline = time.monotonic() + ALIAS_PROBE_TIMEOUT_S
         buf = bytearray()
@@ -690,6 +695,7 @@ def _probe_claude_aliases(target: Path) -> tuple[str | None, dict[str, str], str
                             val, resolved = val.strip(), resolved.strip()
                             if not (val and resolved.startswith("claude-")):
                                 continue
+                            model_ids.add(resolved)
                             if val == "best":
                                 best_model = resolved
                             elif (val != "default"
@@ -764,7 +770,7 @@ def _probe_claude_aliases(target: Path) -> tuple[str | None, dict[str, str], str
         if best is None:
             best = best_model
 
-    return cli_version, aliases, best
+    return cli_version, aliases, best, model_ids
 
 
 def alias_table(binary: str | Path | None = None) -> dict:
@@ -790,9 +796,9 @@ def alias_table(binary: str | Path | None = None) -> dict:
             expires = _ALIASES.get("expires")
             if expires is None or now < expires:
                 return _ALIASES["table"]
-        cli_version, aliases, best = _probe_claude_aliases(target)
+        cli_version, aliases, best, model_ids = _probe_claude_aliases(target)
         table = {"version": cli_version or target.name, "binary": str(target),
-                 "aliases": aliases, "best": best}
+                 "aliases": aliases, "best": best, "model_ids": model_ids}
         expires = None if aliases else time.monotonic() + ALIAS_RETRY_S
         _ALIASES.update(key=key, table=table, expires=expires)
         return table

@@ -1090,6 +1090,10 @@ previous build's answer. Codex has no aliases: its models are the concrete ids
 `model/list` answers, so its rows carry no `resolves_to` (read `id`). The app's
 `/api/providers` relays the answer whole.
 
+When the official CLI lists `claude-opus-5-6` or `claude-sonnet-5-6`, Loam
+also offers that exact ID as a separate picker choice. The fixed choice keeps
+its ID when an update changes what the corresponding family alias selects.
+
 **The efforts are the five `--effort` takes**: `low`, `medium`, `high`,
 `xhigh`, `max`. There is a sixth in the CLI, `ultracode`, and it is
 deliberately not offered: the CLI pins it behind `xhigh` and refuses it

@@ -5978,7 +5978,10 @@ class Server:
                 table = cfg.alias_table()
                 row["cli_version"] = table["version"]
                 row["models"] = []
-                for alias, name in cfg.PROVIDER_MODELS.get(provider, ()):
+                families = cfg.PROVIDER_MODELS.get(provider, ())
+                fixed = tuple((model_id, name) for model_id, name in cfg.CLAUDE_CODE_FIXED_MODELS
+                              if model_id in table.get("model_ids", ()))
+                for alias, name in (*families[:4], *fixed, *families[4:]):
                     model = {"id": alias, "name": name,
                              "default": alias == default_model,
                              "resolves_to": cfg.resolves_to(alias, table)}

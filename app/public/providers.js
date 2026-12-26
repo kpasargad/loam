@@ -234,6 +234,16 @@ export function modelsOf(provider) {
 // one base model entry each so Model and Thinking are chosen separately.
 export function modelChoicesOf(provider) {
   if (!provider?.connected) return []
+  if (provider.id === 'claude-code') {
+    return modelsOf(provider).map((model) => {
+      if (!/^(fable|opus|sonnet|haiku)(?:\[1m\])?$/.test(model.id)) return model
+      const resolved = modelEntry(provider, model.id)?.resolves_to
+      if (!resolved) return model
+      const version = modelLabel(provider, resolved).name
+      const context = model.id.endsWith('[1m]') ? ' (1M context)' : ''
+      return { ...model, name: `${version}${context} · follows updates` }
+    })
+  }
   if (provider.id !== 'antigravity') return modelsOf(provider)
   const catalog = antigravityGroups(provider)
   if (!catalog) return []
