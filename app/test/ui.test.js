@@ -210,6 +210,23 @@ test('a field a cursor lives in is handed back untouched', () => {
   )
 })
 
+test('mounting kept prose also mounts the kept card inside it', () => {
+  const root = body()
+  const card = h('div', { key: 'card', text: 'Choose an option' })
+  const prose = h('div', { key: 'prose' }, h('p', { text: 'Here is a card.' }), kept(card))
+  const view = () => h('article', {}, kept(prose))
+
+  morph(root, [view()])
+  assert.equal(root.firstChild.firstChild, prose)
+  assert.equal(prose.childNodes[1], card)
+
+  settle(root)
+  clearWrites()
+  morph(root, [view()])
+  assert.deepEqual(sinceSettled(), [])
+  assert.equal(prose.childNodes[1], card)
+})
+
 // ------------------------------------------------- a style the browser takes
 //
 // The deployed app logged one console error on every chat it opened: *"Applying

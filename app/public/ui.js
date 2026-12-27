@@ -151,7 +151,7 @@ function hydrate(node) {
   for (let child = node.firstChild; child; ) {
     const after = child.nextSibling
     if (child.__keep) {
-      node.insertBefore(child.__keep, child)
+      node.insertBefore(hydrate(child.__keep), child)
       node.removeChild(child)
     } else {
       hydrate(child)
