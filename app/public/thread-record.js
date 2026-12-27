@@ -240,6 +240,7 @@ export function applyThreadEvent(open, e) {
   if (e.type === 'turn.finished') {
     open.turns = (open.turns ?? []).filter((t) => t.persona !== e.persona)
     open.activeTurns.delete(e.persona)
+    open.liveReplies.delete(e.persona)
     open.typing.delete(e.persona); open.steps.delete(e.persona); open.progress.delete(e.persona); open.waiting.delete(e.persona); open.reconnecting.delete(e.persona)
     open.messages = open.messages.filter((m) => m.id !== `draft:${e.persona}`)
   }

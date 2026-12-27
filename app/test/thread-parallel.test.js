@@ -115,6 +115,19 @@ test('notification replies with no turn.started keep an independent completed-re
   assert.equal(o.messages[1].text, 'Still checking.')
 })
 
+test('finishing a turn releases only its own posted reply for full steps', () => {
+  const o = open()
+  applyThreadEvent(o, { type: 'thread.snapshot', turns, members })
+  applyThreadEvent(o, { type: 'message.done', message: { id: 'm9', author: 'sprout', text: 'First reply.' } })
+  applyThreadEvent(o, { type: 'message.done', message: { id: 'm10', author: 'quill', text: 'Second reply.' } })
+  assert.deepEqual([...o.liveReplies], [['sprout', 'm9'], ['quill', 'm10']])
+
+  applyThreadEvent(o, { type: 'turn.finished', persona: 'sprout' })
+  assert.equal(o.liveReplies.has('sprout'), false)
+  assert.equal(o.liveReplies.get('quill'), 'm10')
+  assert.deepEqual(o.messages.map((message) => message.id), ['m9', 'm10'])
+})
+
 test('a snapshot keeps notification prose while its member is working, then drops settled drafts', () => {
   const o = open()
   applyThreadEvent(o, { type: 'message.delta', persona: 'sprout', draft: 'A follow-up outside the thread turn.' })
